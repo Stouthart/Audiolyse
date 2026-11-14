@@ -1,0 +1,267 @@
+package nl.stouthart.audiolyse
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The dumps as the S25 Edge (Android 17) and the RedMagic Astra (Android 16) print them. */
+class ParseTest {
+    private fun reader(s: String) = s.trimIndent().reader().buffered()
+
+    // An output thread with a track, as the S25 printed it; the pid and uid stand apart, as Android pads them.
+    private val flinger = """
+        Output thread 0xb400007faea114e0, name AudioOut_D, tid 3066, type 0 (MIXER):
+          I/O handle: 13
+          Standby: no
+          Sample rate: 48000 Hz
+          HAL format: 0x1 (AUDIO_FORMAT_PCM_16_BIT)
+          Output devices: 0x80 (AUDIO_DEVICE_OUT_BLUETOOTH_A2DP)
+          AudioStreamOut: 0xb400007da887a0e0 flags 0x8 (AUDIO_OUTPUT_FLAG_DEEP_BUFFER)
+          2 Tracks of which 1 are active
+            Type     Id Active Client(pid/uid) Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT  G db  L dB
+                    120     no    5190/  10255     889     121 F  0x401 00000001 00000001  44100  2   6  4  -inf     0
+                    131    yes    6420/  10301     905     133 A  0x400 00000005 00000003  44100  3   1  2     0     0
+          0 Effect Chains
+          Local log:
+        Output thread 0xb400007faad604e0, name AudioOut_15, tid 3132, type 1 (DIRECT):
+          Sample rate: 96000 Hz
+          HAL format: 0x6 (AUDIO_FORMAT_PCM_24_BIT_PACKED)
+          Output devices: 0x4000 (AUDIO_DEVICE_OUT_USB_DEVICE)
+          AudioStreamOut: 0xb400007da887a3f0 flags 0x1 (AUDIO_OUTPUT_FLAG_DIRECT)
+          0 Tracks
+          0 Effect Chains
+          Orphan Effect Chains
+            1 effects for session -22
+        	Effect ID 419:
+        		Session State Registered Internal Enabled Suspended:
+        		-0022   000   y          n        n       n
+        		Descriptor:
+        		- name: DTS Audio
+        		- implementor: Xperi Corp
+    """
+
+    @Test
+    fun outputsAndTracks() {
+        val f = parseFlinger(reader(flinger))!!
+        assertEquals(2, f.outputs.size)
+        val o = f.outputs[0]
+        assertEquals("MIXER", o.type)
+        assertEquals(48000, o.hz)
+        assertEquals(listOf("AUDIO_DEVICE_OUT_BLUETOOTH_A2DP"), o.devices)
+        assertEquals("Deep buffer", outputName(o))
+        assertTrue(o.mixed)
+        assertEquals(2, o.tracks.size)
+        val (out, t) = f.playing()!!
+        assertEquals(o, out)
+        assertEquals(10301, t.uid)
+        assertEquals(44100, t.hz)
+        assertEquals("32-bit", formatShort(t.format))
+        assertEquals("PCM float", formatLong(t.format))
+        assertEquals(2822, kbps(t)) // 44.1 kHz × 32 × 2.
+        assertEquals(2117, kbps(Track(t.uid, true, 0x6, 3, 44100, 1))) // 24-bit packed: 2116.8, rounded.
+        assertEquals("Stereo", channels(t.channels))
+        val indexed = 0x80000003.toInt() // Two channels by index, not by position.
+        assertEquals("Stereo", channels(indexed))
+        assertEquals(3072, kbps(Track(t.uid, true, 0x5, indexed, 48000, 1)))
+        assertEquals(1, t.usage)
+        assertFalse(f.outputs[1].mixed)
+        assertEquals("Direct", outputName(f.outputs[1]))
+    }
+
+    // The Astra with DTS switched on in the DTS:X Ultra app: its HAL dump's newest switch, while Android's says "n".
+    private val dtsOn = flinger + """
+        	Effect ID 419 HAL dump:
+         ## BEGIN setParameters dump
+          App setParameters:
+            11-15 08:19:37.895 UID 10321, 1 KVP received: DTS_ENABLE_STATE=off
+            11-15 08:21:05.530 UID 10313, 1 KVP received: DTS_ENABLE_STATE=on
+          System setParameters:
+            11-14 19:12:53.734 UID  1000, 1 KVP received: screen_state=on
+    """
+
+    @Test
+    fun aParkedEffectActsOnNothing() {
+        val f = parseFlinger(reader(flinger))!!
+        assertTrue(f.orphans.isEmpty())
+        assertTrue(f.effects(f.outputs[0]).isEmpty())
+    }
+
+    // The same output on the speaker, the one the chip's DTS acts on.
+    private val dtsOnSpeaker = dtsOn.replace("0x80 (AUDIO_DEVICE_OUT_BLUETOOTH_A2DP)", "0x2 (AUDIO_DEVICE_OUT_SPEAKER)")
+
+    @Test
+    fun dtsByTheChipsSwitch() {
+        val f = parseFlinger(reader(dtsOn))!!
+        assertEquals(listOf("DTS Audio"), f.orphans.map { it.name })
+        assertTrue(f.orphans[0].on)
+        assertTrue(f.effects(f.outputs[0]).isEmpty()) // Not on Bluetooth: tested by ear on the Astra.
+        assertTrue(parseFlinger(reader(dtsOnSpeaker))!!.let { it.effects(it.outputs[0]) }.single().on)
+        val off = parseFlinger(reader(dtsOn.replace("=on", "=off")))!!
+        assertFalse(off.orphans.single().on)
+    }
+
+    // A call: the recording thread's echo cancelling, switched on, acts on the microphone, not on the music.
+    private val recording = """
+          Input thread 0xb400007f39a15650, name AudioIn_2E, tid 3301, type 3 (RECORD):
+          1 Effect Chains
+        	Effect ID 501:
+        		Session State Registered Internal Enabled Suspended:
+        		0129   001   y          n        y       n
+        		Descriptor:
+        		- name: Acoustic Echo Canceler
+    """
+
+    @Test
+    fun aRecordingsEffectsDontCount() {
+        val f = parseFlinger(reader(recording + "\n" + dtsOnSpeaker))!!
+        assertEquals(listOf("DTS Audio"), f.effects(f.outputs[0]).map { it.name })
+    }
+
+    // Android prints the usage in hex: the S25 printed Spotify's track with usage e (14, a game).
+    @Test
+    fun usageInHex() {
+        val f = parseFlinger(reader(flinger.replace("44100  3   1  2", "44100  3   e  2")))!!
+        val (_, t) = f.playing()!!
+        assertEquals(10301, t.uid)
+        assertEquals(14, t.usage)
+    }
+
+    @Test
+    fun nothingPlays() {
+        val f = parseFlinger(reader(flinger.replace("   yes  ", "    no  ")))!!
+        assertNull(f.playing())
+    }
+
+    @Test
+    fun aNotificationIsntMusic() {
+        // The media track paused, a notification sounding (usage 5): nothing plays, as music goes.
+        val f = parseFlinger(reader(flinger.replace("   yes  ", "    no  ").replace("     no    5190/", "    yes    5190/").replace("44100  2   6  4", "44100  5   5  4")))!!
+        assertTrue(f.outputs[0].tracks.any { it.active && it.usage == 5 })
+        assertNull(f.playing())
+    }
+
+    // The Astra's ports: hi-fi USB through the mixer, a direct port for wired headphones, and no bit-perfect one.
+    private val policy = """
+        - Available output devices:
+         1. Handle: 10; "primary"
+           - Output MixPorts (2):
+              7. "hifi_playback"; 0x0000 (AUDIO_OUTPUT_FLAG_NONE)
+                 Port Hal ID: 7
+               - Profiles (1):
+                  1. ""; [dynamic format][dynamic channels][dynamic rates]; AUDIO_FORMAT_DEFAULT (0x0)
+               - Supported devices (2):
+                1. "usb_device_out"; {AUDIO_DEVICE_OUT_USB_DEVICE, @:}
+                2. "usb_headset"; {AUDIO_DEVICE_OUT_USB_HEADSET, @:}
+               - maxOpenCount: 1; curOpenCount: 0
+              9. "direct_pcm_out"; 0x0001 (AUDIO_OUTPUT_FLAG_DIRECT)
+               - Profiles (2):
+                  1. ""; AUDIO_FORMAT_PCM_16_BIT (0x1)
+                     sampling rates: 44100, 48000, 96000, 192000
+                  2. ""; AUDIO_FORMAT_PCM_8_24_BIT (0x4)
+                     sampling rates: 44100, 48000, 96000, 192000, 352800, 384000
+               - Supported devices (2):
+                1. "wired_headset"; {AUDIO_DEVICE_OUT_WIRED_HEADSET, @:}
+                2. "bt_sco_out"; {AUDIO_DEVICE_OUT_BLUETOOTH_SCO, @:}
+               - maxOpenCount: 1; curOpenCount: 0
+           - Input MixPorts (1):
+              1. "primary input"; 0x0000 (AUDIO_INPUT_FLAG_NONE)
+    """
+
+    @Test
+    fun ports() {
+        val c = parsePolicy(reader(policy))!!
+        assertEquals(listOf("hifi_playback", "direct_pcm_out"), c.ports.map { it.name })
+        assertFalse(c.bitPerfect)
+        assertEquals(listOf("direct_pcm_out"), c.direct.map { it.name })
+        assertEquals(384000, c.direct[0].maxHz)
+        assertEquals(listOf("AUDIO_DEVICE_OUT_WIRED_HEADSET", "AUDIO_DEVICE_OUT_BLUETOOTH_SCO"), c.direct[0].devices)
+        assertEquals(0, c.ports[0].maxHz) // Dynamic: whatever the DAC offers.
+    }
+
+    @Test
+    fun bitPerfectPort() {
+        val c = parsePolicy(reader(policy.replace("0x0000 (AUDIO_OUTPUT_FLAG_NONE)", "0x2000000 (AUDIO_OUTPUT_FLAG_BIT_PERFECT)")))!!
+        assertTrue(c.bitPerfect)
+    }
+
+    @Test
+    fun session() {
+        val s = parseSession(
+            reader(
+                """
+                MEDIA SESSION SERVICE (dumpsys media_session)
+                  Media button session is com.spotify.music/spotify-media-session/3 (userId=0)
+                    spotify-media-session com.spotify.music/spotify-media-session/3 (userId=0)
+                      package=com.spotify.music
+                      state=PlaybackState {state=PAUSED(2), position=1000}
+                """,
+            ),
+        )!!
+        assertEquals("com.spotify.music", s.app)
+        assertEquals(false, s.playing)
+        assertNull(parseSession(reader("MEDIA SESSION SERVICE\n  Media button session is null"))!!.app)
+    }
+
+    @Test
+    fun headphones() {
+        val h = parseHeadphones(
+            reader(
+                """
+                Devices:
+                    [DeviceInfo: type:0x10 (bt_sco) name: addr:XX:XX:XX:XX:00:00 codec: 0 group:-1]
+                    [DeviceInfo: type:0x80 (bt_a2dp) name:Noble FoKus Amadeus addr:XX:XX:XX:XX:3E:95 identity addr:XX:XX:XX:XX:3E:95 codec: 23000000 group:-1 peer addr: peer identity addr: disabled modes: {}]
+                """,
+            ),
+        )!!
+        assertEquals("Noble FoKus Amadeus", h.name)
+        assertEquals("LDAC", codecName(h.codec))
+        assertEquals("AAC", codecName(0x04000002))
+    }
+
+    // The Astra with a Cayin RU7, played by USB Audio Player PRO (uid 10484) through its own driver.
+    @Test
+    fun dacsAndWhoDrivesThem() {
+        val d = parseUsb(
+            reader(
+                """
+                USB MANAGER STATE (dumpsys usb):
+                  alsa_manager={
+                    cards_parser=0
+                    alsa_devices={
+                      card=1
+                      device=0
+                      name=Cayin RU7
+                      has_output=true
+                      has_input=false
+                      address=/dev/bus/usb/001/002
+                    }
+                  }
+                  permissions_manager={
+                    user_permissions={
+                      user_id=0
+                      device_permissions={
+                        device_name=/dev/bus/usb/001/002
+                        uids=10484
+                      }
+                    }
+                  }
+                """,
+            ),
+        )!!
+        assertEquals(1, d.size)
+        assertEquals("Cayin RU7", d[0].name)
+        assertEquals(setOf(10484), d[0].uids)
+    }
+
+    @Test
+    fun names() {
+        assertEquals("44.1 kHz", khz(44100))
+        assertEquals("FLAC", formatShort(0x1B000000))
+        assertEquals("24-bit", formatShort(0x6))
+        assertEquals("PCM", formatLong(0x6))
+        assertEquals("Bluetooth", deviceName("AUDIO_DEVICE_OUT_BLUETOOTH_A2DP"))
+        assertEquals("wired headphones", deviceName("AUDIO_DEVICE_OUT_WIRED_HEADPHONE"))
+    }
+}

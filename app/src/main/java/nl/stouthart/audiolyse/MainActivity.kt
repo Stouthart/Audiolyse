@@ -1,0 +1,493 @@
+package nl.stouthart.audiolyse
+
+import android.animation.LayoutTransition
+import android.app.Activity
+import android.content.res.ColorStateList
+import android.graphics.Paint
+import android.graphics.Rect
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.text.SpannableString
+import android.text.style.ForegroundColorSpan
+import android.util.TypedValue
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.util.concurrent.Executors
+
+private const val POLL_MS = 2000L // While the screen shows and music plays: Android's audio state, read again.
+private const val IDLE_MS = 10_000L // While nothing plays; playback starting and devices coming are read at once anyway.
+private const val MEDIA_QUIET_MS = 300L // Playback notices come several to a change: one read, this long after the last.
+private const val FRESH_MS = 1500L // After a Play/Pause tap, the music app's own state settles within this.
+
+private var View.shown: Boolean
+    get() = visibility == View.VISIBLE
+    set(v) {
+        visibility = if (v) View.VISIBLE else View.GONE
+    }
+
+/** A row's verdict: good (green), a problem (orange), or neither (grey); none hides it. */
+private data class Row(val key: Int, val value: String, val chip: String? = null, val color: Int = R.color.text2)
+
+/** The one screen: what plays and its verdict, This device, the Audio path, and the settings. Read-only. */
+class MainActivity : Activity() {
+    private val audio by lazy { getSystemService(AudioManager::class.java) }
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var name: TextView
+    private lateinit var meta: TextView
+    private lateinit var panel: View
+    private lateinit var rate: TextView
+    private lateinit var format: TextView
+    private lateinit var play: ImageView
+    private lateinit var spec: TextView
+    private lateinit var state: TextView
+    private lateinit var deviceSummary: TextView
+    private lateinit var deviceRows: LinearLayout
+    private lateinit var pathSummary: TextView
+    private lateinit var pathRows: LinearLayout
+    private var started = false // Between onStart and onStop.
+    private var reading = false // One read at a time; one more if asked meanwhile.
+    private var readAgain = false
+    private var caps: Caps? = null // What the phone can do: read once per start, and again when a device comes or goes.
+    private var capsStale = true
+    private var last: Pair<String, Track>? = null // The app that played last and its source, shown while it waits.
+    private val pool = Executors.newCachedThreadPool() // The reads, the dumps side by side.
+    private val apps = HashMap<Int, String?>() // Each uid's package, and each package's name: asked of Android once.
+    private val labels = HashMap<String, String>()
+    private val tick = Runnable { if (started) read() }
+
+    // Any app's playback starting, pausing or stopping, while visible: read once it settled.
+    private val playback = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+            main.removeCallbacks(tick)
+            main.postDelayed(tick, MEDIA_QUIET_MS)
+        }
+    }
+
+    // A USB DAC or headphones coming or going: what the phone can do is read again.
+    private val devices = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = changed()
+
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = changed()
+
+        private fun changed() {
+            capsStale = true
+            main.removeCallbacks(tick)
+            main.postDelayed(tick, MEDIA_QUIET_MS)
+        }
+    }
+
+    private var playing: Boolean? = null // What the play button shows: playing, waiting, or no app (no button).
+    private var tapped = 0L // The uptime of the last Play/Pause tap here; for FRESH_MS on, see heeds().
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        uprightOnPhone()
+        setContentView(R.layout.activity_main)
+        name = findViewById(R.id.name)
+        meta = findViewById(R.id.meta)
+        panel = findViewById(R.id.panel)
+        rate = findViewById(R.id.rate)
+        format = findViewById(R.id.format)
+        play = findViewById(R.id.play)
+        play.setOnClickListener {
+            val p = playing ?: return@setOnClickListener
+            // The key a headset's button sends: Android hands it to the app that plays, or that played last.
+            val key = if (p) KeyEvent.KEYCODE_MEDIA_PAUSE else KeyEvent.KEYCODE_MEDIA_PLAY
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+            // At once; a read once the music app followed confirms it.
+            playButton(!p)
+            tapped = SystemClock.uptimeMillis()
+            main.removeCallbacks(tick)
+            main.postDelayed(tick, FRESH_MS)
+        }
+        spec = findViewById(R.id.spec)
+        state = findViewById(R.id.state)
+        deviceSummary = findViewById(R.id.device_summary)
+        deviceRows = findViewById(R.id.device_rows)
+        pathSummary = findViewById(R.id.path_summary)
+        pathRows = findViewById(R.id.path_rows)
+        findViewById<TextView>(R.id.copyright).text = getString(R.string.copyright, BuildConfig.VERSION_NAME)
+        val device = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
+        deviceSummary.text = getString(R.string.device_summary, device, Build.VERSION.RELEASE)
+        appearance()
+        fold()
+    }
+
+    /**
+     * The App settings card opens and closes with a tap on its title row, the whole card while closed: closed at first,
+     * then as it was left.
+     */
+    private fun fold() {
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val header: View = findViewById(R.id.settings_header)
+        val body: View = findViewById(R.id.settings_body)
+        val chevron: View = findViewById(R.id.settings_chevron)
+        fun open(o: Boolean) {
+            body.shown = o
+            header.stateDescription = getString(if (o) R.string.expanded else R.string.collapsed)
+        }
+        open(prefs.getBoolean("open", false)) // Closed at first: the settings are rarely changed.
+        chevron.rotation = if (body.shown) 180f else 0f
+        val card = body.parent as ViewGroup
+        var scroll: LayoutTransition.TransitionListener? = null // An open still to scroll into view.
+        header.setOnClickListener {
+            val o = !body.shown
+            prefs.edit().putBoolean("open", o).apply()
+            scroll?.let { card.layoutTransition.removeTransitionListener(it) }
+            scroll = null
+            open(o)
+            chevron.animate().rotation(if (o) 180f else 0f).duration = 200
+            if (o) scroll = into(card) { scroll === it }.also { card.layoutTransition.addTransitionListener(it) }
+        }
+    }
+
+    /**
+     * Scrolls all of [card] into view, with the margin below it, once it has grown: it's the last on the screen, so
+     * it opens below the fold. Not before: while the card and the screen grow, animated, a scroll stops at their
+     * height so far. [current]: the open is still the latest.
+     */
+    private fun into(card: ViewGroup, current: (LayoutTransition.TransitionListener) -> Boolean) =
+        object : LayoutTransition.TransitionListener {
+            private var done = false
+
+            override fun startTransition(t: LayoutTransition, c: ViewGroup?, v: View?, type: Int) = Unit
+
+            override fun endTransition(t: LayoutTransition, c: ViewGroup?, v: View?, type: Int) {
+                if (done || type != LayoutTransition.CHANGE_APPEARING || t.isChangingLayout) return
+                done = true
+                card.post { t.removeTransitionListener(this) } // Not while it calls its listeners.
+                if (!current(this)) return
+                val gap = (16 * resources.displayMetrics.density).toInt()
+                card.requestRectangleOnScreen(Rect(0, 0, card.width, card.height + gap), false)
+            }
+        }
+
+    /** System default, Light mode, Dark mode: Android recreates the screen in the new mode. */
+    private fun appearance() {
+        val choices = arrayOf<TextView>(findViewById(R.id.appearance_system), findViewById(R.id.appearance_light), findViewById(R.id.appearance_dark))
+        fun mark() {
+            val chosen = Appearance.get(this)
+            for ((i, v) in choices.withIndex()) segment(v, i == chosen)
+        }
+        for ((i, v) in choices.withIndex()) v.setOnClickListener {
+            if (i == Appearance.get(this)) return@setOnClickListener
+            Appearance.set(this, i)
+            mark() // When the mode stays the same, as System default while the system is in that mode, nothing recreates.
+        }
+        mark()
+        // The labels at one size: the largest, from 14 sp down to 11, at which the longest fits its third of the row.
+        choices[0].addOnLayoutChangeListener { v, l, _, r, _, ol, _, or, _ ->
+            if (r - l == or - ol) return@addOnLayoutChangeListener // Only on a new width.
+            val t = v as TextView
+            val room = t.width - t.paddingLeft - t.paddingRight
+            val paint = Paint(t.paint)
+            var sp = 14f
+            while (sp > 11f) {
+                paint.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, resources.displayMetrics)
+                if (choices.all { paint.measureText(it.text.toString()) <= room }) break
+                sp -= 0.5f
+            }
+            t.post { for (c in choices) c.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp) } // Not inside the layout pass.
+        }
+    }
+
+    private fun segment(v: TextView, on: Boolean) {
+        v.isSelected = on // TalkBack says "Selected" on the chosen one.
+        v.setBackgroundResource(if (on) R.drawable.segment_on else R.drawable.segment)
+        v.setTextColor(getColor(if (on) R.color.accent_text else R.color.text))
+    }
+
+    override fun onStart() {
+        super.onStart()
+        started = true
+        audio.registerAudioPlaybackCallback(playback, main)
+        audio.registerAudioDeviceCallback(devices, main)
+        capsStale = true
+        read()
+    }
+
+    override fun onDestroy() {
+        pool.shutdownNow()
+        super.onDestroy()
+    }
+
+    override fun onStop() {
+        started = false
+        audio.unregisterAudioPlaybackCallback(playback)
+        audio.unregisterAudioDeviceCallback(devices)
+        main.removeCallbacks(tick)
+        tapped = 0L // Back on screen, the first read shows what is.
+        super.onStop()
+    }
+
+    /** Android's audio state, read off the main thread (~20 ms), then shown; again in POLL_MS while the screen shows. */
+    private fun read() {
+        main.removeCallbacks(tick)
+        if (reading) {
+            readAgain = true
+            return
+        }
+        reading = true
+        val at = SystemClock.uptimeMillis()
+        val needCaps = capsStale
+        capsStale = false // A device that comes or goes during the read marks it stale again.
+        runCatching { pool.execute {
+            // The music app's state and, when asked, what the phone can do, beside the mixer's dump (~25 ms each).
+            val sf = pool.submit<Session?> { session() }
+            val cf = if (needCaps) pool.submit<Caps?> { caps() } else null
+            // With a USB DAC connected: whether an app drives it itself, past Android.
+            val usb = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .any { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+            val df = if (usb) pool.submit<List<Dac>?> { dacs() } else null
+            val f = flinger()
+            // The headphones' codec only while music plays to them: the audio service's dump is the longest.
+            val h = if (f?.playing()?.first?.devices?.any { "BLUETOOTH_A2DP" in it } == true) headphones() else null
+            val s = runCatching { sf.get() }.getOrNull()
+            val c = runCatching { cf?.get() }.getOrNull()
+            val u = runCatching { df?.get() }.getOrNull()
+            runOnUiThread {
+                reading = false
+                if (!started) return@runOnUiThread
+                // A failed read is tried again next time; the last good one stays meanwhile.
+                if (needCaps) if (c != null) caps = c else capsStale = true
+                if (readAgain) {
+                    readAgain = false
+                    return@runOnUiThread read()
+                }
+                // With DUMP, the music app's own state; without, only whether anything plays.
+                val p = s?.playing ?: audio.isMusicActive.takeIf { it }
+                if (heeds(at, p)) playButton(p)
+                show(f, s, h, u)
+                main.postDelayed(tick, if (f?.playing() != null || s?.playing == true) POLL_MS else IDLE_MS)
+            }
+        } }.onFailure { // Refused once the screen is gone.
+            reading = false
+            if (needCaps) capsStale = true
+        }
+    }
+
+    /**
+     * Whether a read begun at [at] that found [p] may show, after a Play/Pause tap here: not one begun before the tap,
+     * nor one that still disagrees with it while the music app follows. Either would flip the button back.
+     */
+    private fun heeds(at: Long, p: Boolean?) = at >= tapped + FRESH_MS || at > tapped && p == playing
+
+    private fun playButton(p: Boolean?) {
+        playing = p
+        play.shown = p != null
+        if (p == null) return
+        play.setImageResource(if (p) R.drawable.ic_pause else R.drawable.ic_play)
+        play.contentDescription = getString(if (p) R.string.pause else R.string.play)
+    }
+
+    private fun state(icon: Int, color: Int, text: CharSequence) {
+        val c = getColor(color)
+        state.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0)
+        state.compoundDrawableTintList = ColorStateList.valueOf(c)
+        state.setTextColor(c)
+        state.text = text
+        state.shown = true
+    }
+
+    /** The app's line: [what] in blue, as Playing, then the rest in grey. */
+    private fun meta(what: String, rest: String?) {
+        meta.text = SpannableString(listOfNotNull(what, rest).joinToString(" · ")).apply {
+            setSpan(ForegroundColorSpan(getColor(R.color.accent_text)), 0, what.length, 0)
+        }
+        meta.setTextColor(getColor(R.color.text2))
+        meta.shown = true
+    }
+
+    private fun label(pkg: String) = labels.getOrPut(pkg) {
+        runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+    }
+
+    private fun app(uid: Int) = apps.getOrPut(uid) { packageManager.getPackagesForUid(uid)?.firstOrNull() }
+
+    private fun show(f: Flinger?, s: Session?, h: Headphones?, u: List<Dac>?) {
+        showDevice(f)
+        if (!dumpable()) {
+            name.setText(R.string.needs_dump)
+            name.setTextColor(getColor(R.color.warning))
+            meta.text = getString(R.string.dump_hint)
+            meta.setTextColor(getColor(R.color.text2))
+            meta.shown = true
+            panel.shown = false
+            state.shown = false
+            pathSummary.setText(R.string.path_idle)
+            rows(pathRows, emptyList())
+            return
+        }
+        name.setTextColor(getColor(R.color.text))
+        val p = f?.playing()
+        val app = p?.let { app(it.second.uid) } ?: s?.app
+        // The app drives a USB DAC itself, as a player with its own USB driver: what Android plays for it then, if
+        // anything, isn't the music (USB Audio Player PRO keeps a near-silent track on the speaker). Not when Android
+        // plays its track anywhere else, as to the DAC or Bluetooth: Android keeps the app's access to the DAC
+        // until it's unplugged, used or not.
+        val uid = p?.second?.uid ?: app?.let { runCatching { packageManager.getPackageUid(it, 0) }.getOrNull() }
+        val own = u?.firstOrNull { uid != null && uid in it.uids }
+            ?.takeIf { p == null || p.first.devices.isNotEmpty() && p.first.devices.all { it == "AUDIO_DEVICE_OUT_SPEAKER" } }
+        if (p != null && app != null && own == null) last = app to p.second
+        when {
+            p != null -> {
+                name.text = app?.let { label(it) } ?: getString(R.string.app_uid, p.second.uid)
+                meta(getString(R.string.playing), getString(R.string.usage_media).takeIf { p.second.usage == 1 })
+            }
+            app != null -> {
+                name.text = label(app)
+                meta(getString(if (s?.playing == true) R.string.playing else R.string.paused), null)
+            }
+            else -> {
+                name.setText(R.string.nothing_plays)
+                meta.shown = false
+            }
+        }
+        panel.shown = p != null || app != null
+        if (own != null) return showOwn(own, name.text.toString())
+        // The app says it plays, but Android has no track for it, as when it casts: what it played last isn't it.
+        val elsewhere = p == null && s?.playing == true
+        val src = p?.second ?: last?.takeIf { it.first == app && !elsewhere }?.second
+        if (src != null) {
+            rate.text = khz(src.hz)
+            format.text = formatShort(src.format)
+            format.shown = true
+            // As a codec's line: the kind of samples, the channels, then the bit rate where it's known.
+            val k = kbps(src)
+            spec.text = if (k > 0) getString(R.string.spec_rate, formatLong(src.format), channels(src.channels), getString(R.string.kbps, k))
+            else getString(R.string.spec, formatLong(src.format), channels(src.channels))
+        } else {
+            rate.setText(R.string.no_rate)
+            format.shown = false
+            spec.setText(if (elsewhere) R.string.not_through_android else R.string.shows_when_playing)
+        }
+        if (p == null) {
+            state.shown = false
+            pathSummary.setText(if (elsewhere) R.string.not_through_android else R.string.path_idle)
+            rows(pathRows, emptyList())
+            return
+        }
+        showPath(f, p.first, p.second, name.text.toString(), h)
+    }
+
+    /** An app that sends the music to [dac] itself: Android doesn't see its format, so none is shown, and no mixer. */
+    private fun showOwn(dac: Dac, app: String) {
+        rate.setText(R.string.no_rate)
+        format.shown = false
+        spec.text = getString(R.string.own_spec, dac.name)
+        state(R.drawable.ic_check, R.color.text2, getString(R.string.own_state, dac.name))
+        pathSummary.text = getString(R.string.own_path, app, dac.name)
+        rows(pathRows, listOf(Row(R.string.output, getString(R.string.own_output)), Row(R.string.device, dac.name)))
+    }
+
+    /** The verdict under the source, and the Audio path's rows. */
+    private fun showPath(f: Flinger, o: Output, t: Track, app: String, h: Headphones?) {
+        val to = o.devices.firstOrNull()?.let { deviceName(it) } ?: "?"
+        when {
+            !o.mixed -> state(R.drawable.ic_check, R.color.success, getString(R.string.direct, khz(t.hz), to))
+            t.hz == o.hz -> state(R.drawable.ic_check, R.color.success, getString(R.string.not_resampled, khz(t.hz), to))
+            else -> state(R.drawable.ic_warning, R.color.warning, getString(R.string.resampled, khz(t.hz), khz(o.hz)))
+        }
+        pathSummary.text = getString(R.string.path_summary, app, outputName(o).lowercase(), khz(o.hz), to.removePrefix("the "))
+        val rows = ArrayList<Row>()
+        val kind = getString(R.string.kind_rate, outputName(o), khz(o.hz), formatShort(o.format))
+        rows += if (o.mixed) Row(R.string.output, kind, getString(R.string.chip_mixed))
+        else Row(R.string.output, kind, getString(R.string.chip_direct), R.color.success)
+        val mixer = getString(R.string.rate_depth, khz(o.hz), formatShort(o.format))
+        if (o.mixed) rows += if (t.hz == o.hz) Row(R.string.mixer, mixer, getString(R.string.chip_same_rate), R.color.success)
+        else Row(R.string.mixer, mixer, getString(R.string.chip_resamples), R.color.warning)
+        rows += Row(R.string.device, to.removePrefix("the ").replaceFirstChar { it.uppercase() })
+        rows += effectsRow(f.effects(o))
+        if (o.devices.any { "BLUETOOTH_A2DP" in it }) rows += bluetoothRow(h)
+        rows(pathRows, rows)
+    }
+
+    /** The effects on the playing output: on in orange, as they change the sound; off or none in green. */
+    private fun effectsRow(e: List<Effect>): Row {
+        if (e.isEmpty()) return Row(R.string.effects, getString(R.string.effects_none), getString(R.string.chip_none), R.color.success)
+        // The badge says on or off; each effect only says it when they differ.
+        val text = if (e.all { it.on } || e.none { it.on }) e.joinToString(" · ") { it.name }
+        else e.joinToString(" · ") { getString(if (it.on) R.string.effect_on else R.string.effect_off, it.name) }
+        return if (e.any { it.on }) Row(R.string.effects, text, getString(R.string.chip_on), R.color.warning)
+        else Row(R.string.effects, text, getString(R.string.chip_off), R.color.success)
+    }
+
+    /** The headphones and their codec; LDAC with Hi-Res, as its badge has it. Its rate isn't in the dump. */
+    private fun bluetoothRow(h: Headphones?): Row {
+        h ?: return Row(R.string.bluetooth, getString(R.string.codec_unreadable))
+        val codec = codecName(h.codec)
+        val text = listOfNotNull(h.name.ifEmpty { null }, codec).joinToString(" · ")
+        return if (codec == "LDAC") Row(R.string.bluetooth, text, getString(R.string.chip_hi_res), R.color.success) else Row(R.string.bluetooth, text)
+    }
+
+    /** What the phone can do: bit-perfect over USB, direct output, a USB DAC, the mixer's rates now. */
+    private fun showDevice(f: Flinger?) {
+        val rows = ArrayList<Row>()
+        caps?.let { c ->
+            // Without it, a limit of the phone rather than a fault: grey, not orange.
+            rows += if (c.bitPerfect) Row(R.string.bit_perfect, getString(R.string.bit_perfect_yes), getString(R.string.chip_yes), R.color.success)
+            else Row(R.string.bit_perfect, getString(R.string.bit_perfect_no), getString(R.string.chip_no))
+            // Where skipping the mixer matters for music: headphones, wired or Bluetooth (a direct stream reaches the codec
+            // at its own rate, as a player that asks for it shows), a USB DAC, line out, HDMI. Not the speaker or a call.
+            val music = listOf(
+                "WIRED_HEADPHONE", "WIRED_HEADSET", "BLUETOOTH_A2DP", "BLUETOOTH_A2DP_HEADPHONES", "BLUETOOTH_A2DP_SPEAKER",
+                "BLE_HEADSET", "BLE_SPEAKER", "USB_DEVICE", "USB_HEADSET", "LINE", "HDMI",
+            ).map { "AUDIO_DEVICE_OUT_$it" }
+            val direct = c.direct.flatMap { it.devices }.filter { it in music }
+                .map { deviceName(it).removePrefix("the ").replaceFirstChar { c -> c.uppercase() } }.distinct()
+            val top = c.direct.filter { p -> p.devices.any { it in music } }.maxOfOrNull { it.maxHz } ?: 0
+            val list = direct.joinToString(", ")
+            rows += if (direct.isEmpty()) Row(R.string.direct_output, getString(R.string.direct_none), getString(R.string.chip_none))
+            else Row(R.string.direct_output, if (top > 0) getString(R.string.up_to, list, khz(top)) else list, getString(R.string.chip_direct), R.color.success)
+        }
+        val dac = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+        rows += if (dac == null) Row(R.string.usb_dac, getString(R.string.usb_none), getString(R.string.chip_none))
+        else {
+            val top = dac.sampleRates.maxOrNull()
+            val name = dac.productName.toString()
+            Row(R.string.usb_dac, if (top != null) getString(R.string.up_to, name, khz(top)) else name, getString(R.string.chip_connected), R.color.success)
+        }
+        f?.let { fl ->
+            val rates = fl.outputs.filter { it.mixed && ("DEEP_BUFFER" in it.flags || "PRIMARY" in it.flags) && it.devices.isNotEmpty() }
+                .map { "${deviceName(it.devices.first()).removePrefix("the ").replaceFirstChar { c -> c.uppercase() }} ${khz(it.hz)}" }.distinct()
+            if (rates.isNotEmpty()) rows += Row(R.string.mixer, rates.joinToString(" · "))
+        }
+        rows(deviceRows, rows)
+    }
+
+    /**
+     * [rows] into [parent], 20dp below the title, 8dp apart, each with its verdict in its colour. Only when they
+     * changed: drawn again every read, TalkBack would lose its place, and the screen redo its layout for nothing.
+     */
+    private fun rows(parent: LinearLayout, rows: List<Row>) {
+        if (parent.tag == rows) return
+        parent.tag = rows
+        parent.removeAllViews()
+        val dp = resources.displayMetrics.density
+        for ((i, r) in rows.withIndex()) {
+            val v = layoutInflater.inflate(R.layout.row, parent, false)
+            v.findViewById<TextView>(R.id.key).setText(r.key)
+            v.findViewById<TextView>(R.id.value).text = r.value
+            val chip = v.findViewById<TextView>(R.id.chip)
+            chip.shown = r.chip != null
+            chip.text = r.chip
+            chip.backgroundTintList = ColorStateList.valueOf(getColor(r.color))
+            (v.layoutParams as LinearLayout.LayoutParams).topMargin = ((if (i == 0) 20 else 8) * dp).toInt()
+            parent.addView(v)
+        }
+    }
+}

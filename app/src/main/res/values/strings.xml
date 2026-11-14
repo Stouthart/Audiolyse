@@ -1,0 +1,81 @@
+<resources>
+    <string name="app_name">Audiolyse</string>
+
+    <string name="source">Source</string>
+    <string name="playing">Playing</string>
+    <string name="paused">Paused</string>
+    <string name="usage_media">Media</string>
+    <string name="nothing_plays">Nothing plays</string>
+    <string name="shows_when_playing">Shows once it plays</string>
+    <!-- The app says it plays, but Android has no track for it. -->
+    <string name="not_through_android">Not through Android, as when cast</string>
+    <string name="kbps">%1$d kbps</string> <!-- The source's bit rate, at the end of its spec line. -->
+    <string name="play">Play</string> <!-- The music app's, by the key a headset's button sends. -->
+    <string name="pause">Pause</string>
+
+    <!-- The verdict under the source. -->
+    <string name="not_resampled">Not resampled · %1$s to %2$s</string>
+    <string name="resampled">Resampled %1$s → %2$s</string>
+    <string name="direct">Not mixed · %1$s straight to %2$s</string>
+    <!-- A player that drives a USB DAC with its own driver, past Android: its format isn't visible. -->
+    <string name="own_spec">Sent to the %1$s by its own USB driver</string>
+    <string name="own_state">Past Android · the app drives the %1$s itself</string>
+    <string name="own_path">%1$s → own USB driver → %2$s</string>
+    <string name="own_output">The app\'s own USB driver</string>
+
+    <string name="this_device">This device</string>
+    <string name="device_summary">%1$s · Android %2$s</string> <!-- The phone's name and its Android version. -->
+    <string name="spec">%1$s · %2$s</string> <!-- "Decoded by the audio chip · Stereo". -->
+    <string name="spec_rate">%1$s · %2$s · %3$s</string> <!-- "PCM float · Stereo · 2822 kbps". -->
+    <string name="path_summary">%1$s → %2$s %3$s → %4$s</string> <!-- "Spotify → deep buffer 48 kHz → Bluetooth". -->
+    <string name="audio_path">Audio path</string>
+    <string name="path_idle">Shows once something plays</string>
+
+    <string name="output">Output</string>
+    <string name="mixer">Mixer</string>
+    <string name="device">Device</string>
+    <string name="effects">Effects</string>
+    <string name="bluetooth">Bluetooth</string>
+    <string name="bit_perfect">Bit-perfect</string>
+    <string name="direct_output">Direct output</string>
+    <string name="usb_dac">USB DAC</string>
+
+    <!-- Row values and their badges. -->
+    <string name="kind_rate">%1$s · %2$s %3$s</string> <!-- "Deep buffer · 48 kHz 32-bit". -->
+    <string name="rate_depth">%1$s %2$s</string> <!-- "48 kHz 32-bit". -->
+    <string name="up_to">%1$s, up to %2$s</string> <!-- "Wired headphones, up to 384 kHz". -->
+    <string name="effect_on">%1$s on</string>
+    <string name="effect_off">%1$s off</string>
+    <string name="effects_none">None loaded</string>
+    <string name="bit_perfect_yes">Declared by this phone\'s audio setup</string>
+    <string name="bit_perfect_no">Not declared by this phone\'s audio setup</string>
+    <string name="direct_none">None for music</string>
+    <string name="usb_none">None connected</string>
+    <string name="codec_unreadable">Codec not readable</string>
+    <string name="app_uid">uid %1$d</string> <!-- A playing app without a name Android shows. -->
+    <string name="no_rate">–</string>
+    <string name="chip_mixed">Mixed</string>
+    <string name="chip_direct">Direct</string>
+    <string name="chip_same_rate">Same rate</string>
+    <string name="chip_resamples">Resamples</string>
+    <string name="chip_none">None</string>
+    <string name="chip_on">On</string>
+    <string name="chip_off">Off</string>
+    <string name="chip_yes">Yes</string>
+    <string name="chip_no">No</string>
+    <string name="chip_connected">Connected</string>
+    <string name="chip_hi_res">Hi-Res</string>
+
+    <string name="needs_dump">Needs DUMP</string>
+    <string name="dump_hint">Grant it once from a computer: adb shell pm grant nl.stouthart.audiolyse android.permission.DUMP</string>
+
+    <string name="app_settings">App settings</string>
+    <string name="expanded">Expanded</string> <!-- The App settings card's state, for TalkBack. -->
+    <string name="collapsed">Collapsed</string>
+    <string name="appearance">Appearance</string>
+    <string name="system_default">System default</string>
+    <string name="light_mode">Light mode</string>
+    <string name="dark_mode">Dark mode</string>
+
+    <string name="copyright" translatable="false">Audiolyse %1$s · Copyright © 2026 Stouthart</string>
+</resources>
