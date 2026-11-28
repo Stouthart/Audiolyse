@@ -70,6 +70,23 @@ class ParseTest {
         assertEquals("Direct", outputName(f.outputs[1]))
     }
 
+    // Media before a game before a sound that names no usage, wherever each stands; nothing that waits, no notification.
+    @Test
+    fun playingPrefersMediaThenGamesThenUnnamed() {
+        fun source(vararg tracks: Track) = Flinger(
+            listOf(Output("MIXER", 48000, 1, emptyList(), "", tracks.asList(), emptyList())), emptyList(),
+        ).playing()?.second
+        val unnamed = Track(10001, true, 1, 3, 48000, 0)
+        val game = Track(10002, true, 1, 3, 48000, 14)
+        val media = Track(10003, true, 1, 3, 48000, 1)
+        val waiting = Track(10004, false, 1, 3, 48000, 1)
+        val notification = Track(10005, true, 1, 3, 48000, 5)
+        assertEquals(game, source(unnamed, waiting, notification, game))
+        assertEquals(media, source(unnamed, game, media))
+        assertEquals(unnamed, source(waiting, notification, unnamed))
+        assertNull(source(waiting, notification))
+    }
+
     // The Astra with DTS switched on in the DTS:X Ultra app: its HAL dump's newest switch, while Android's says "n".
     private val dtsOn = flinger + """
         	Effect ID 419 HAL dump:
@@ -126,6 +143,47 @@ class ParseTest {
         val (_, t) = f.playing()!!
         assertEquals(10301, t.uid)
         assertEquals(14, t.usage)
+    }
+
+    @Test
+    fun aFastTracksRowDoesntEndTheTable() {
+        // A fast track, and one of a single sound, before the music: their types are a mark with a number, and two.
+        val fast = "                    F3     118    yes    5190/  10255     889     119 A  0x401 00000001 00000001  48000  2   d  4     0     0\n" +
+            "                  F2 S     119     no    5190/  10255     889     120 I  0x401 00000001 00000001  48000  2   5  4     0     0\n"
+        val f = parseFlinger(reader(flinger.replace("2 Tracks of which 1", "4 Tracks of which 2")
+            .replace("                    120     no", fast + "                    120     no")))!!
+        assertEquals(4, f.outputs[0].tracks.size)
+        assertEquals(44100, f.playing()!!.second.hz)
+        assertEquals(1, f.playing()!!.second.usage)
+    }
+
+    @Test
+    fun anUnreadableTrackDoesntHideTheNextOne() {
+        for (dump in listOf(
+            flinger.replace("00000001 00000001", "unknown 00000001"),
+            flinger.replace("5190/  10255", "5190/  9999999999"),
+        )) {
+            val f = parseFlinger(reader(dump))!!
+            assertEquals(10301, f.playing()?.second?.uid)
+        }
+    }
+
+    @Test
+    fun theTrackCountKeepsRowsOutsideTheTableOut() {
+        val row = flinger.lineSequence().first { "131    yes" in it }
+        val dump = flinger.replace(row, "${row.replace("yes", " no")}\n$row")
+        val f = parseFlinger(reader(dump))!!
+        assertEquals(2, f.outputs[0].tracks.size)
+        assertNull(f.playing())
+    }
+
+    @Test
+    fun aPausedTrackDoesntPlay() {
+        // Android lists a track as playing for a moment after its app paused it: its state says paused.
+        for (state in listOf("P", "p")) {
+            val f = parseFlinger(reader(flinger.replace("905     133 A ", "905     133 $state ")))!!
+            assertNull(f.playing())
+        }
     }
 
     @Test
@@ -220,7 +278,7 @@ class ParseTest {
         assertEquals("AAC", codecName(0x04000002))
     }
 
-    // The Astra with a Cayin RU7, played by USB Audio Player PRO (uid 10484) through its own driver.
+    // The Astra with a Cayin RU7, played by an app (uid 10484) through its own driver.
     @Test
     fun dacsAndWhoDrivesThem() {
         val d = parseUsb(

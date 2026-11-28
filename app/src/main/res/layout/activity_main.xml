@@ -70,7 +70,7 @@
                     android:letterSpacing="0.08"
                     android:text="@string/source"
                     android:textAllCaps="true"
-                    android:textColor="@color/text2"
+                    android:textColor="@color/text"
                     android:textSize="13sp" />
 
                 <!-- The Play/Pause button sits in this row, so the spec line below has the full width. At its height
@@ -90,14 +90,15 @@
                         android:textSize="34sp"
                         android:textStyle="bold" />
 
-                    <!-- The bit depth, as a badge: its text in the ground's colour on green. -->
+                    <!-- The bit depth, as a badge: its text in the ground's colour on grey, as a row's badge for what
+                         simply is. Green is for good news, and a depth is neither good nor bad. -->
                     <TextView
                         android:id="@+id/format"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="12dp"
                         android:background="@drawable/pill"
-                        android:backgroundTint="@color/success"
+                        android:backgroundTint="@color/text2"
                         android:paddingHorizontal="10dp"
                         android:paddingVertical="3dp"
                         android:textColor="@color/bg"
@@ -281,28 +282,24 @@
                     android:layout_marginTop="20dp"
                     android:text="@string/appearance" />
 
-                <LinearLayout
+                <nl.stouthart.audiolyse.Choices
+                    android:id="@+id/appearance"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:orientation="horizontal">
+                    android:layout_marginTop="10dp">
 
                     <TextView
-                        android:id="@+id/appearance_system"
                         style="@style/Segment"
-                        android:text="@string/system_default" />
+                        android:text="@string/system" />
 
                     <TextView
-                        android:id="@+id/appearance_light"
                         style="@style/Segment"
-                        android:layout_marginHorizontal="8dp"
-                        android:text="@string/light_mode" />
+                        android:text="@string/light" />
 
                     <TextView
-                        android:id="@+id/appearance_dark"
                         style="@style/Segment"
-                        android:text="@string/dark_mode" />
-                </LinearLayout>
+                        android:text="@string/dark" />
+                </nl.stouthart.audiolyse.Choices>
 
                 <!-- The version and copyright, last in App settings: 28dp below, centred, in grey. -->
                 <TextView

@@ -16,7 +16,7 @@
     <!-- The verdict under the source. -->
     <string name="not_resampled">Not resampled · %1$s to %2$s</string>
     <string name="resampled">Resampled %1$s → %2$s</string>
-    <string name="direct">Not mixed · %1$s straight to %2$s</string>
+    <string name="direct">Direct output · %1$s to %2$s</string>
     <!-- A player that drives a USB DAC with its own driver, past Android: its format isn't visible. -->
     <string name="own_spec">Sent to the %1$s by its own USB driver</string>
     <string name="own_state">Past Android · the app drives the %1$s itself</string>
@@ -73,9 +73,9 @@
     <string name="expanded">Expanded</string> <!-- The App settings card's state, for TalkBack. -->
     <string name="collapsed">Collapsed</string>
     <string name="appearance">Appearance</string>
-    <string name="system_default">System default</string>
-    <string name="light_mode">Light mode</string>
-    <string name="dark_mode">Dark mode</string>
+    <string name="system">System</string> <!-- Follows the device. -->
+    <string name="light">Light</string>
+    <string name="dark">Dark</string>
 
     <string name="copyright" translatable="false">Audiolyse %1$s · Copyright © 2026 Stouthart</string>
 </resources>

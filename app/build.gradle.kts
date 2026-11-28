@@ -14,8 +14,8 @@ android {
         applicationId = "nl.stouthart.audiolyse"
         minSdk = 34 // Android 14; tested on 16 (RedMagic Astra) and 17 (S25 Edge).
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     // The release key: its keystore and passwords in keystore.properties beside the project, kept out of git. Without

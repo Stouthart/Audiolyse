@@ -40,12 +40,11 @@
         <item name="android:textSize">16sp</item>
     </style>
 
-    <!-- A choice in a row of equal shares: Appearance's three. -->
+    <!-- A choice in a row of them (Choices): its name over the row's track, or over the pill when chosen. -->
     <style name="Segment">
         <item name="android:layout_width">0dp</item>
         <item name="android:layout_height">40dp</item>
         <item name="android:layout_weight">1</item>
-        <item name="android:background">@drawable/segment</item>
         <item name="android:foreground">@drawable/press</item>
         <item name="android:gravity">center</item>
         <item name="android:maxLines">1</item>
