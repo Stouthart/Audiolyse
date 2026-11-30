@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 
 /** The dumps as the S25 Edge (Android 17) and the RedMagic Astra (Android 16) print them. */
 class ParseTest {
@@ -42,6 +43,49 @@ class ParseTest {
         		- implementor: Xperi Corp
     """
 
+    // The Astra's full table: Android 16 prints the unit after each gain, and the Underruns column after F.
+    private fun astra(underruns: Int, gain: String = "0") = """
+        Output thread 0xb400007a160c3860, name AudioOut_2DD, tid 11364, type 1 (DIRECT):
+          Sample rate: 176400 Hz
+          HAL format: 0x6 (AUDIO_FORMAT_PCM_24_BIT_PACKED)
+          Output devices: 0x4000 (AUDIO_DEVICE_OUT_USB_DEVICE)
+          AudioStreamOut: 0xb4000078960c8110 flags 0x1 (AUDIO_OUTPUT_FLAG_DIRECT)
+          1 Tracks of which 1 are active
+            Type     Id Active Client(pid/uid) Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT  G db  L dB  R dB  VS dB  PortVol dB  PortMuted   Server FrmCnt  FrmRdy F Underruns  Flushed BitPerfect InternalMute   Latency MuteCheck MutedPlaying
+                    236    yes 10989/ 10292    1425     377 A  0x000 00000006 00000003 176400  3   1  0 $gain     0     0      0           0      false 0095F820   7108    3556 A $underruns        0      false        false    355.17 t
+          0 Effect Chains
+    """
+
+    @Test
+    fun underrunsAreReadByTheHeading() {
+        val t = parseFlinger(reader(astra(1764)))!!.outputs[0].tracks[0]
+        assertEquals(176400, t.hz)
+        assertEquals(1764L, t.underruns)
+        assertEquals(0L, parseFlinger(reader(astra(0)))!!.outputs[0].tracks[0].underruns)
+        // A table whose heading has no such column, as the shortened one above, says nothing of them.
+        assertNull(parseFlinger(reader(flinger))!!.outputs[0].tracks[0].underruns)
+    }
+
+    @Test
+    fun anUnderrunsMarkDoesntHideItsCount() {
+        for (mark in listOf('<', '*', '?')) {
+            val dump = astra(1764).replace("236    yes", "F3 236    yes")
+                .replace("A 1764 ", "A 1764$mark ")
+            assertEquals(1764L, parseFlinger(reader(dump))!!.playing()!!.second.underruns)
+        }
+    }
+
+    @Test
+    fun gainIsReadByTheHeading() {
+        assertEquals(0.0, parseFlinger(reader(astra(0)))!!.outputs[0].tracks[0].gainDb!!, 0.0)
+        assertEquals(-20.0, parseFlinger(reader(astra(0, "-20")))!!.outputs[0].tracks[0].gainDb!!, 0.0)
+        assertEquals(Double.NEGATIVE_INFINITY, parseFlinger(reader(astra(0, "-inf")))!!.outputs[0].tracks[0].gainDb!!, 0.0)
+        // The shortened table has the gain column but not the underruns: its first track is silent (-inf), the second at full level.
+        val short = parseFlinger(reader(flinger))!!.outputs[0].tracks
+        assertEquals(Double.NEGATIVE_INFINITY, short[0].gainDb!!, 0.0)
+        assertEquals(0.0, short[1].gainDb!!, 0.0)
+    }
+
     @Test
     fun outputsAndTracks() {
         val f = parseFlinger(reader(flinger))!!
@@ -68,6 +112,18 @@ class ParseTest {
         assertEquals(1, t.usage)
         assertFalse(f.outputs[1].mixed)
         assertEquals("Direct", outputName(f.outputs[1]))
+    }
+
+    @Test
+    fun android14TracksDontNeedAUid() {
+        val dump = flinger.replace("Client(pid/uid)", "Client")
+            .replace("5190/  10255", "5190").replace("6420/  10301", "6420")
+        val f = parseFlinger(reader(dump))!!
+        assertEquals(2, f.outputs[0].tracks.size)
+        val track = f.playing()!!.second
+        assertNull(track.uid)
+        assertEquals(44100, track.hz)
+        assertEquals(1, track.usage)
     }
 
     // Media before a game before a sound that names no usage, wherever each stands; nothing that waits, no notification.
@@ -117,6 +173,20 @@ class ParseTest {
         assertTrue(parseFlinger(reader(dtsOnSpeaker))!!.let { it.effects(it.outputs[0]) }.single().on)
         val off = parseFlinger(reader(dtsOn.replace("=on", "=off")))!!
         assertFalse(off.orphans.single().on)
+    }
+
+    @Test
+    fun chipSwitchesStayInOrderAcrossNewYear() {
+        val dump = dtsOnSpeaker
+            .replace("11-15 08:19:37.895", "12-31 23:59:58.000")
+            .replace("11-15 08:21:05.530", "01-01 00:00:01.000")
+            .replace("11-14 19:12:53.734", "12-31 23:59:59.000")
+            .replace("screen_state=on", "DTS_ENABLE_STATE=off")
+        val f = parseFlinger(reader(dump), LocalDate.of(2027, 1, 1))!!
+        assertTrue(f.effects(f.outputs[0]).single().on)
+        val ordinary = dtsOnSpeaker.replace("screen_state=on", "DTS_ENABLE_STATE=off")
+        val sameYear = parseFlinger(reader(ordinary), LocalDate.of(2026, 11, 15))!!
+        assertTrue(sameYear.effects(sameYear.outputs[0]).single().on)
     }
 
     // A call: the recording thread's echo cancelling, switched on, acts on the microphone, not on the music.
@@ -279,11 +349,7 @@ class ParseTest {
     }
 
     // The Astra with a Cayin RU7, played by an app (uid 10484) through its own driver.
-    @Test
-    fun dacsAndWhoDrivesThem() {
-        val d = parseUsb(
-            reader(
-                """
+    private val usb = """
                 USB MANAGER STATE (dumpsys usb):
                   alsa_manager={
                     cards_parser=0
@@ -305,12 +371,32 @@ class ParseTest {
                       }
                     }
                   }
-                """,
-            ),
-        )!!
+                """
+
+    @Test
+    fun dacsAndWhoDrivesThem() {
+        val d = parseUsb(reader(usb))!!
         assertEquals(1, d.size)
         assertEquals("Cayin RU7", d[0].name)
         assertEquals(setOf(10484), d[0].uids)
+    }
+
+    @Test
+    fun aDacKeepsEveryAppGivenAccess() {
+        val dump = usb.replace("uids=10484", "uids=10484\nuids=10485")
+        assertEquals(setOf(10484, 10485), parseUsb(reader(dump))!!.single().uids)
+    }
+
+    @Test
+    fun anAccessorysPermissionsDontBelongToTheDac() {
+        val dump = usb.replace("uids=10484", """
+            uids=10484
+          }
+          accessory_permissions={
+            accessory_description=Another accessory
+            uids=10485
+        """.trimIndent())
+        assertEquals(setOf(10484), parseUsb(reader(dump))!!.single().uids)
     }
 
     @Test

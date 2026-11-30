@@ -25,8 +25,10 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 private const val POLL_MS = 2000L // While the screen shows and music plays: Android's audio state, read again.
+private const val READ_MS = 2000L // What a read waits for the music app's state, the phone's abilities and the USB side, each.
 private const val IDLE_MS = 10_000L // While nothing plays; playback starting and devices coming are read at once anyway.
 private const val MEDIA_QUIET_MS = 300L // Playback notices come several to a change: one read, this long after the last.
 private const val FRESH_MS = 1500L // After a Play/Pause tap, the music app's own state settles within this.
@@ -264,9 +266,10 @@ class MainActivity : Activity() {
                 val music = f?.playing() // Once a read: what shows and how soon the next read comes go by the same.
                 // The headphones' codec only while music plays to them: the audio service's dump is the longest.
                 val h = if (music?.first?.devices?.any { "BLUETOOTH_A2DP" in it } == true) headphones() else null
-                val s = runCatching { sf.get() }.getOrNull()
-                val c = runCatching { cf?.get() }.getOrNull()
-                val u = runCatching { df.get() }.getOrNull()
+                // Each with a deadline: one that never answers would leave the read unfinished, and the screen unrefreshed.
+                val s = runCatching { sf.get(READ_MS, TimeUnit.MILLISECONDS) }.getOrNull()
+                val c = runCatching { cf?.get(READ_MS, TimeUnit.MILLISECONDS) }.getOrNull()
+                val u = runCatching { df.get(READ_MS, TimeUnit.MILLISECONDS) }.getOrNull()
                 runOnUiThread {
                     reading = false
                     if (!started) return@runOnUiThread
@@ -342,7 +345,7 @@ class MainActivity : Activity() {
             return
         }
         name.setTextColor(getColor(R.color.text))
-        val app = p?.let { app(it.second.uid) } ?: s?.app
+        val app = p?.second?.uid?.let { app(it) } ?: s?.app
         // The app drives a USB DAC itself, as a player with its own USB driver: what Android plays for it then, if
         // anything, isn't the music (such a player may keep a near-silent track on the speaker). Not when Android
         // plays its track anywhere else, as to the DAC or Bluetooth: Android keeps the app's access to the DAC
@@ -354,7 +357,8 @@ class MainActivity : Activity() {
         if (p != null && app != null && own == null) last = app to p.second
         when {
             p != null -> {
-                name.text = app?.let { label(it) } ?: getString(R.string.app_uid, p.second.uid)
+                name.text = app?.let { label(it) } ?: p.second.uid?.let { getString(R.string.app_uid, it) }
+                    ?: getString(R.string.app_unknown)
                 meta(getString(R.string.playing), getString(R.string.usage_media).takeIf { p.second.usage == 1 })
             }
             app != null -> {
@@ -408,7 +412,7 @@ class MainActivity : Activity() {
         val to = o.devices.firstOrNull()?.let { deviceName(it) } ?: "?"
         when {
             !o.mixed -> { // By the output's rate, as the Output row below has it; without one, the words alone
-                val text = if (o.hz > 0) getString(R.string.direct, khz(o.hz), to) else getString(R.string.direct_output)
+                val text = if (o.hz > 0) getString(R.string.direct, khz(o.hz), to) else getString(R.string.direct_verdict)
                 state(R.drawable.ic_check, R.color.success, text)
             }
             t.hz == o.hz -> state(R.drawable.ic_check, R.color.success, getString(R.string.not_resampled, khz(t.hz), to))
@@ -424,8 +428,37 @@ class MainActivity : Activity() {
         else Row(R.string.mixer, mixer, getString(R.string.chip_resamples), R.color.warning)
         rows += Row(R.string.device, to.removePrefix("the ").replaceFirstChar { it.uppercase() })
         rows += effectsRow(f.effects(o))
+        underrunsRow(t)?.let { rows += it }
+        gainRow(t)?.let { rows += it }
         if (o.devices.any { "BLUETOOTH_A2DP" in it }) rows += bluetoothRow(h)
         rows(pathRows, rows)
+    }
+
+    /**
+     * Android's underrun frame count: none in green, else in orange. It can count source or output frames,
+     * so dividing by one rate doesn't give the time of a gap. None where the dump doesn't have the column.
+     */
+    private fun underrunsRow(t: Track): Row? {
+        val frames = t.underruns ?: return null
+        if (frames == 0L) return Row(R.string.underruns, getString(R.string.underruns_none), getString(R.string.chip_none), R.color.success)
+        val quantity = frames.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return Row(R.string.underruns, getString(R.string.underruns_some), resources.getQuantityString(R.plurals.chip_frames, quantity, frames), R.color.warning)
+    }
+
+    /**
+     * The gain Android gives the stream, the volume it asks of the output: none in green, else in orange, as it
+     * lowers the level before the output. None where the dump has no such column.
+     */
+    private fun gainRow(t: Track): Row? {
+        val db = t.gainDb ?: return null
+        return when {
+            db == Double.NEGATIVE_INFINITY -> Row(R.string.gain, getString(R.string.gain_muted), getString(R.string.chip_muted), R.color.warning)
+            db == 0.0 -> Row(R.string.gain, getString(R.string.gain_none), getString(R.string.chip_none), R.color.success)
+            else -> {
+                val level = if (db % 1.0 == 0.0) db.toInt().toString() else db.toString()
+                Row(R.string.gain, getString(R.string.gain_some), getString(R.string.chip_db, level), R.color.warning)
+            }
+        }
     }
 
     /** The effects on the playing output: on in orange, as they change the sound; off or none in green. */

@@ -1,8 +1,16 @@
-<!-- 1.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 1.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 1.2 - November 2026
+
+- **Underruns:** under **Audio path**, a row shows Android's underrun frame count for the playing stream since it opened: **None** in green, or the count in orange, such as `1764 frames`. A mark for an underrun now doesn't hide it. This is not a measure of how many gaps were heard or how long they lasted.
+- **Gain:** under **Audio path**, a row tells whether Android lowers the playing stream before the output: **None** in green at full level, or in orange by how much, such as `-20 dB`, which is the volume setting where Android applies it, and **Muted**. It is Android's own stage; a volume applied further down, in the audio chip, is not in it.
+- **Shorter verdict:** music that skips the mixer gets **Direct · 96 kHz to Bluetooth**, where it read **Direct output · 96 kHz to Bluetooth**; the **Direct output** row in **This device** keeps its name, as a heading.
+- **Clearer wording for bit-perfect:** in **This device** the row is **Bit-perfect mixer**, and says `Android's bit-perfect mixer mode is available` or `isn't available`, where it read `Bit-perfect` with `Declared by this phone's audio setup`. It reports Android's bit-perfect mixer mode alone: a direct output skips the mixer another way, and has its own row.
+- **Sturdier:** Android 14's shorter track table still shows the music; every app given access to a USB DAC counts, not another accessory's apps; DTS's newest switch wins across New Year too; a small gain reduction isn't shown as **None**; and a read of the music app's state that never answers no longer stops the screen from refreshing.
 
 ## 1.1 - November 2026
 

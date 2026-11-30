@@ -16,7 +16,7 @@
     <!-- The verdict under the source. -->
     <string name="not_resampled">Not resampled · %1$s to %2$s</string>
     <string name="resampled">Resampled %1$s → %2$s</string>
-    <string name="direct">Direct output · %1$s to %2$s</string>
+    <string name="direct">Direct · %1$s to %2$s</string>
     <!-- A player that drives a USB DAC with its own driver, past Android: its format isn't visible. -->
     <string name="own_spec">Sent to the %1$s by its own USB driver</string>
     <string name="own_state">Past Android · the app drives the %1$s itself</string>
@@ -36,8 +36,9 @@
     <string name="device">Device</string>
     <string name="effects">Effects</string>
     <string name="bluetooth">Bluetooth</string>
-    <string name="bit_perfect">Bit-perfect</string>
+    <string name="bit_perfect">Bit-perfect mixer</string>
     <string name="direct_output">Direct output</string>
+    <string name="direct_verdict">Direct</string>
     <string name="usb_dac">USB DAC</string>
 
     <!-- Row values and their badges. -->
@@ -47,18 +48,32 @@
     <string name="effect_on">%1$s on</string>
     <string name="effect_off">%1$s off</string>
     <string name="effects_none">None loaded</string>
-    <string name="bit_perfect_yes">Declared by this phone\'s audio setup</string>
-    <string name="bit_perfect_no">Not declared by this phone\'s audio setup</string>
+    <string name="gain">Gain</string>
+    <string name="gain_none">None applied by Android</string>
+    <string name="gain_some">Android lowers this stream before the output</string>
+    <string name="gain_muted">This stream is muted</string>
+    <string name="underruns">Underruns</string>
+    <string name="underruns_none">None since this stream opened</string>
+    <string name="underruns_some">Android\'s underrun frame count since this stream opened</string>
+    <string name="bit_perfect_yes">Android\'s bit-perfect mixer mode is available</string>
+    <string name="bit_perfect_no">Android\'s bit-perfect mixer mode isn\'t available</string>
     <string name="direct_none">None for music</string>
     <string name="usb_none">None connected</string>
     <string name="codec_unreadable">Codec not readable</string>
     <string name="app_uid">uid %1$d</string> <!-- A playing app without a name Android shows. -->
+    <string name="app_unknown">Unknown app</string>
     <string name="no_rate">–</string>
     <string name="chip_mixed">Mixed</string>
     <string name="chip_direct">Direct</string>
     <string name="chip_same_rate">Same rate</string>
     <string name="chip_resamples">Resamples</string>
     <string name="chip_none">None</string>
+    <plurals name="chip_frames">
+        <item quantity="one">%1$d frame</item>
+        <item quantity="other">%1$d frames</item>
+    </plurals>
+    <string name="chip_db">%1$s dB</string>
+    <string name="chip_muted">Muted</string>
     <string name="chip_on">On</string>
     <string name="chip_off">Off</string>
     <string name="chip_yes">Yes</string>

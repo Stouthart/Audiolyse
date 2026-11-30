@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
 import java.io.BufferedReader
+import java.time.LocalDate
 
 const val TAG = "Audiolyse"
 
@@ -37,10 +38,15 @@ fun khz(hz: Int) = if (hz % 1000 == 0) "${hz / 1000} kHz" else "${hz / 1000.0} k
 // ---- The mixer side: media.audio_flinger ----
 
 /**
- * A track as an app hands it to Android: its app ([uid]), whether it plays now, its format (an AUDIO_FORMAT_ value),
- * its channel mask, its rate and its usage (1: media).
+ * A track as an app hands it to Android: its app ([uid], absent from Android 14's table), whether it plays now,
+ * its format (an AUDIO_FORMAT_ value), channel mask, rate and usage (1: media), how many frames Android counted short since it
+ * opened ([underruns]), and the final volume Android gives it in dB ([gainDb]: 0 for none, minus infinity for
+ * silence); each null where the dump has no such column.
  */
-class Track(val uid: Int, val active: Boolean, val format: Int, val channels: Int, val hz: Int, val usage: Int)
+class Track(
+    val uid: Int?, val active: Boolean, val format: Int, val channels: Int, val hz: Int, val usage: Int,
+    val underruns: Long? = null, val gainDb: Double? = null,
+)
 
 /**
  * An output thread: what Android calls it ([type]: MIXER, DIRECT, OFFLOAD, SPATIALIZER, BIT_PERFECT…), its rate and
@@ -89,8 +95,26 @@ fun Context.flinger() = if (dumpable()) dumpsys("media.audio_flinger") { parseFl
 
 // "  Id Active Client(pid/uid) Session Port Id S Flags Format Chn mask SRate ST Usg CT": a track's row, after the
 // type column, which is empty for a normal track, one mark for another kind and two for a fast track of one sound
-// ("F3 S"). The pid and uid may stand apart: "5190/  10255". S is the track's state, as "A" for one that plays.
-private val TRACK = Regex("""^\s+(?:[A-Z?][A-Z0-9?]*\s+){0,2}(\d+)\s+(yes|no)\s+\d+/\s*(\d+)\s+\d+\s+\d+\s+(\S+)\s+0x[0-9a-fA-F]+\s+([0-9a-fA-F]{8})\s+([0-9a-fA-F]{8})\s+(\d+)\s+\d+\s+([0-9a-fA-F]+)""")
+// ("F3 S"). The pid and uid may stand apart: "5190/  10255"; Android 14 prints only the pid. S is the track's state.
+private val TRACK = Regex("""^\s+(?:[A-Z?][A-Z0-9?]*\s+){0,2}(\d+)\s+(yes|no)\s+\d+(?:/\s*(\d+))?\s+\d+\s+\d+\s+(\S+)\s+0x[0-9a-fA-F]+\s+([0-9a-fA-F]{8})\s+([0-9a-fA-F]{8})\s+(\d+)\s+\d+\s+([0-9a-fA-F]+)""")
+
+/** Where the "G" (gain) and "Underruns" columns stand among those after "Usg"; null for one the table lacks. */
+private class Columns(val gain: Int?, val underruns: Int?)
+
+/**
+ * The columns of a track table, by its heading, counting each unit "dB" as part of the column before it, which the
+ * rows don't repeat: gain 1 and underruns 11 as Android 16 and 17 print it.
+ */
+private fun columns(heading: String): Columns {
+    val names = heading.trim().split(SPACES).filterNot { it.equals("dB", ignoreCase = true) }
+    val usage = names.indexOf("Usg")
+    fun at(name: String) = names.indexOf(name).takeIf { usage >= 0 && it > usage }?.let { it - usage - 1 }
+    return Columns(at("G"), at("Underruns"))
+}
+
+/** A level in dB as the dump prints it: "-20", "-6.2", "-inf". */
+private fun dB(text: String): Double? = if (text == "-inf") Double.NEGATIVE_INFINITY else text.toDoubleOrNull()
+
 private val HEX = Regex("""0x([0-9a-fA-F]+)""")
 private val DEVICE = Regex("""AUDIO_DEVICE_OUT_[A-Z0-9_]+""")
 private val TRACKS = Regex("""^  (\d+) Tracks\b""")
@@ -109,12 +133,13 @@ private class Found(val id: Int, val name: String, val on: Boolean)
  * The output threads, their tracks and effects, and the orphan effects in an audio_flinger dump. An input thread's
  * effects, as a call's echo cancelling, act on what's recorded: not counted.
  */
-fun parseFlinger(r: BufferedReader): Flinger? {
+fun parseFlinger(r: BufferedReader, date: LocalDate = LocalDate.now()): Flinger? {
     val outputs = ArrayList<Output>()
     val found = ArrayList<List<Found>>() // Each output's effects, settled once the chip's switches are read.
     val orphans = ArrayList<Found>()
     var effects = ArrayList<Found>() // The current output's.
     val switches = HashMap<Int, Pair<String, Boolean>>() // The chip's newest switch per effect id, with its time.
+    val today = date.toString().substring(5)
     var effectId = -1
     var halId = -1 // The effect whose HAL dump this is.
     var section = 0 // Where an effect block belongs: 1 the current output, 2 an input (none), 3 the orphans.
@@ -125,6 +150,7 @@ fun parseFlinger(r: BufferedReader): Flinger? {
     var flags = ""
     var tracks = ArrayList<Track>()
     var trackRows = 0
+    var columns = Columns(null, null) // Where the table's columns after the usage stand, by its heading.
     var effectOn: Boolean? = null // The state line's "Enabled", until the effect's name.
     var stateNext = false
     fun close() {
@@ -149,6 +175,7 @@ fun parseFlinger(r: BufferedReader): Flinger? {
                 tracks = ArrayList()
                 effects = ArrayList()
                 trackRows = 0
+                columns = Columns(null, null)
                 section = 1
             }
             l.startsWith("Input thread ") || l.startsWith("Record thread ") -> {
@@ -162,19 +189,26 @@ fun parseFlinger(r: BufferedReader): Flinger? {
             type != null && l.startsWith("  AudioStreamOut: ") -> flags = l.substringAfterLast('(').substringBefore(')')
             count != null -> trackRows = count
             type != null && trackRows > 0 && l.startsWith("    ") -> {
-                if (!l.trimStart().startsWith("Type ")) {
+                if (l.trimStart().startsWith("Type ")) {
+                    columns = columns(l)
+                } else {
                     // The table has as many rows as its first line tells: a row that can't be read is one of
                     // them, and is passed over, the music after it not; and what follows the table, as the
                     // thread's log of earlier tracks, isn't taken for its rows.
                     trackRows--
                     TRACK.find(l)?.let { m ->
                         val (_, active, uid, state, fmt, mask, rate, usage) = m.destructured
-                        val owner = uid.toIntOrNull() ?: return@let
+                        val owner = uid.toIntOrNull()
+                        if (uid.isNotEmpty() && owner == null) return@let
                         val hz = rate.toIntOrNull() ?: return@let
                         val kind = usage.toIntOrNull(16) ?: return@let
                         // A track that is paused ("P"), or about to be ("p"), may be listed as playing for a moment more.
                         val plays = active == "yes" && state != "P" && state != "p"
-                        tracks += Track(owner, plays, fmt.toLong(16).toInt(), mask.toLong(16).toInt(), hz, kind)
+                        val rest = l.substring(m.range.last + 1).trim().split(SPACES)
+                        // A fast track's count may end in its current underrun mark.
+                        val frames = columns.underruns?.let { rest.getOrNull(it)?.trimEnd('<', '*', '?')?.toLongOrNull() }
+                        val gain = columns.gain?.let { rest.getOrNull(it)?.let(::dB) }
+                        tracks += Track(owner, plays, fmt.toLong(16).toInt(), mask.toLong(16).toInt(), hz, kind, frames, gain)
                     }
                 }
             }
@@ -190,7 +224,10 @@ fun parseFlinger(r: BufferedReader): Flinger? {
             }
             halId >= 0 && "DTS_ENABLE_STATE=" in t -> CHIP_SWITCH.find(t)?.let { m ->
                 val (at, state) = m.destructured
-                if (at >= (switches[halId]?.first ?: "")) switches[halId] = at to (state == "on")
+                // The log omits the year: a month and day ahead of today belong to the year before.
+                val year = if (at.substring(0, 5) > today) date.year - 1 else date.year
+                val stamp = "$year-$at"
+                if (stamp >= (switches[halId]?.first ?: "")) switches[halId] = stamp to (state == "on")
             }
             t.startsWith("Session State Registered Internal Enabled") -> stateNext = true
             stateNext -> {
@@ -347,7 +384,7 @@ fun Context.dacs() = if (dumpable()) dumpsys("usb") { parseUsb(it) } else null
  */
 fun parseUsb(r: BufferedReader): List<Dac>? {
     val outputs = LinkedHashMap<String, String>() // Address → name.
-    val access = HashMap<String, Set<Int>>()
+    val access = HashMap<String, MutableSet<Int>>()
     var name = ""
     var output = false
     var device = ""
@@ -359,13 +396,14 @@ fun parseUsb(r: BufferedReader): List<Dac>? {
             t.startsWith("card=") || t == "}" -> { // A device's block starts or ends.
                 name = ""
                 output = false
+                device = ""
             }
             t.startsWith("name=") -> name = t.removePrefix("name=")
             t.startsWith("has_output=") -> output = t == "has_output=true"
             t.startsWith("address=") && output -> outputs[t.removePrefix("address=")] = name
             t.startsWith("device_name=") -> device = t.removePrefix("device_name=")
             t.startsWith("uids=") && device.isNotEmpty() ->
-                access[device] = t.removePrefix("uids=").split(Regex("[^0-9]+")).mapNotNull { it.toIntOrNull() }.toSet()
+                access.getOrPut(device) { HashSet() }.addAll(t.removePrefix("uids=").split(Regex("[^0-9]+")).mapNotNull { it.toIntOrNull() })
         }
     }
     return outputs.map { (address, n) -> Dac(n, access[address] ?: emptySet()) }
