@@ -14,8 +14,8 @@ android {
         applicationId = "nl.stouthart.audiolyse"
         minSdk = 34 // Android 14; tested on 16 (RedMagic Astra) and 17 (S25 Edge).
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
     }
 
     // The release key: its keystore and passwords in keystore.properties beside the project, kept out of git. Without
@@ -44,6 +44,13 @@ android {
 
     buildFeatures {
         buildConfig = true // VERSION_NAME for the copyright line, as a compile-time constant.
+    }
+
+    // Kotlin's metadata for reflection, which the app doesn't use: about 11 KB of the APK.
+    packaging {
+        resources {
+            excludes += "**/*.kotlin_builtins"
+        }
     }
 
     dependenciesInfo {
