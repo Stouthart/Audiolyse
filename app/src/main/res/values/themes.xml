@@ -7,6 +7,8 @@
         <item name="android:colorAccent">@color/accent_text</item> <!-- Dialog buttons' text. -->
         <item name="android:textColorPrimary">@color/text</item>
         <item name="android:textColorSecondary">@color/text2</item>
+        <!-- Roboto for all text, by its own name: a device's theme may put its own font under "sans-serif". -->
+        <item name="android:fontFamily">roboto</item>
         <item name="android:windowLightStatusBar">@bool/light_bars</item>
         <item name="android:windowLightNavigationBar">@bool/light_bars</item>
         <!-- Android 14 only: from 15 the screen runs behind the bars, and Android ignores these. -->
@@ -26,7 +28,8 @@
     <style name="Title">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:fontFamily">roboto</item>
+        <item name="android:textFontWeight">500</item>
         <item name="android:textColor">@color/text</item>
         <item name="android:textSize">20sp</item>
     </style>
@@ -35,7 +38,8 @@
     <style name="Label">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:fontFamily">roboto</item>
+        <item name="android:textFontWeight">500</item>
         <item name="android:textColor">@color/text</item>
         <item name="android:textSize">16sp</item>
     </style>

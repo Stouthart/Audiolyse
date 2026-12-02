@@ -38,7 +38,8 @@
                         android:id="@+id/name"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:fontFamily="sans-serif-medium"
+                        android:fontFamily="roboto"
+                        android:textFontWeight="500"
                         android:textColor="@color/text"
                         android:textSize="22sp" />
 
@@ -90,7 +91,7 @@
                         android:textSize="34sp"
                         android:textStyle="bold" />
 
-                    <!-- The bit depth, as a badge: its text in the ground's colour on grey, as a row's badge for what
+                    <!-- The bit depth, as a badge: its text in the ground's color on gray, as a row's badge for what
                          simply is. Green is for good news, and a depth is neither good nor bad. -->
                     <TextView
                         android:id="@+id/format"
@@ -301,7 +302,7 @@
                         android:text="@string/dark" />
                 </nl.stouthart.audiolyse.Choices>
 
-                <!-- The version and copyright, last in App settings: 28dp below, centred, in grey. -->
+                <!-- The version and copyright, last in App settings: 28dp below, centered, in gray. -->
                 <TextView
                     android:id="@+id/copyright"
                     android:layout_width="match_parent"

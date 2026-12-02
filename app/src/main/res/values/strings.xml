@@ -17,6 +17,8 @@
     <string name="not_resampled">Not resampled · %1$s to %2$s</string>
     <string name="resampled">Resampled %1$s → %2$s</string>
     <string name="direct">Direct · %1$s to %2$s</string>
+    <string name="changed">%1$s · %2$s to %3$s</string> <!-- "DAP on · 96 kHz to Bluetooth". -->
+    <string name="cut_to">Cut to %1$s</string>
     <!-- A player that drives a USB DAC with its own driver, past Android: its format isn't visible. -->
     <string name="own_spec">Sent to the %1$s by its own USB driver</string>
     <string name="own_state">Past Android · the app drives the %1$s itself</string>
@@ -33,9 +35,11 @@
 
     <string name="output">Output</string>
     <string name="mixer">Mixer</string>
+    <string name="bit_depth">Bit depth</string>
     <string name="device">Device</string>
     <string name="effects">Effects</string>
     <string name="bluetooth">Bluetooth</string>
+    <string name="codec">Codec</string> <!-- As the phone's Bluetooth stack runs it. -->
     <string name="bit_perfect">Bit-perfect mixer</string>
     <string name="direct_output">Direct output</string>
     <string name="direct_verdict">Direct</string>
@@ -44,6 +48,8 @@
     <!-- Row values and their badges. -->
     <string name="kind_rate">%1$s · %2$s %3$s</string> <!-- "Deep buffer · 48 kHz 32-bit". -->
     <string name="rate_depth">%1$s %2$s</string> <!-- "48 kHz 32-bit". -->
+    <string name="depth_change">%1$s → %2$s</string> <!-- "32-bit → 16-bit". -->
+    <string name="bits">%1$d-bit</string>
     <string name="up_to">%1$s, up to %2$s</string> <!-- "Wired headphones, up to 384 kHz". -->
     <string name="effect_on">%1$s on</string>
     <string name="effect_off">%1$s off</string>
@@ -55,7 +61,8 @@
     <string name="underruns">Underruns</string>
     <string name="underruns_none">None since this stream opened</string>
     <string name="underruns_some">Android\'s underrun frame count since this stream opened</string>
-    <string name="bit_perfect_yes">Android\'s bit-perfect mixer mode is available</string>
+    <string name="bit_perfect_yes">Android\'s bit-perfect mixer mode is available for USB DACs</string>
+    <string name="bit_perfect_not_441">Android\'s bit-perfect mixer mode is available for this DAC, but not at 44.1 kHz</string>
     <string name="bit_perfect_no">Android\'s bit-perfect mixer mode isn\'t available</string>
     <string name="direct_none">None for music</string>
     <string name="usb_none">None connected</string>
@@ -67,6 +74,7 @@
     <string name="chip_direct">Direct</string>
     <string name="chip_same_rate">Same rate</string>
     <string name="chip_resamples">Resamples</string>
+    <string name="chip_reduced">Reduced</string>
     <string name="chip_none">None</string>
     <plurals name="chip_frames">
         <item quantity="one">%1$d frame</item>
@@ -80,6 +88,8 @@
     <string name="chip_no">No</string>
     <string name="chip_connected">Connected</string>
     <string name="chip_hi_res">Hi-Res</string>
+    <string name="chip_awake">Awake</string> <!-- An output a moment after its music paused. -->
+    <string name="chip_asleep">Asleep</string>
 
     <string name="needs_dump">Needs DUMP</string>
     <string name="dump_hint">Grant it once from a computer: adb shell pm grant nl.stouthart.audiolyse android.permission.DUMP</string>

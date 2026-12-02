@@ -41,27 +41,32 @@ fun khz(hz: Int) = if (hz % 1000 == 0) "${hz / 1000} kHz" else "${hz / 1000.0} k
  * A track as an app hands it to Android: its app ([uid], absent from Android 14's table), whether it plays now,
  * its format (an AUDIO_FORMAT_ value), channel mask, rate and usage (1: media), how many frames Android counted short since it
  * opened ([underruns]), and the final volume Android gives it in dB ([gainDb]: 0 for none, minus infinity for
- * silence); each null where the dump has no such column.
+ * silence); each null where the dump has no such column. A [clip] is loaded whole beforehand (Android's static track),
+ * as a click or the moment of silence a player keeps beside its music: never the music itself. [session] ties it to
+ * the effects that act on this stream, rather than another app's stream on the same output.
  */
 class Track(
     val uid: Int?, val active: Boolean, val format: Int, val channels: Int, val hz: Int, val usage: Int,
-    val underruns: Long? = null, val gainDb: Double? = null,
+    val underruns: Long? = null, val gainDb: Double? = null, val clip: Boolean = false, val session: Int? = null,
 )
+
+private val Track.music get() = !clip && (usage == 1 || usage == 14 || usage == 0)
 
 /**
  * An output thread: what Android calls it ([type]: MIXER, DIRECT, OFFLOAD, SPATIALIZER, BIT_PERFECT…), its rate and
- * format towards the hardware, the devices it plays to, its flags (DEEP_BUFFER, PRIMARY, FAST…) and its tracks.
+ * format toward the hardware, the devices it plays to, its flags (DEEP_BUFFER, PRIMARY, FAST…) and its tracks.
  */
 class Output(
     val type: String, val hz: Int, val format: Int, val devices: List<String>, val flags: String, val tracks: List<Track>,
     val effects: List<Effect>, // Its own effect chains: what acts on what it plays.
+    val standby: Boolean? = null, // Asleep, as a moment after its music paused; null where the dump doesn't say.
 ) {
     /** Mixed with whatever else plays, at its own rate: anything but a thread that passes one stream straight on. */
     val mixed get() = type == "MIXER" || type == "SPATIALIZER" || type == "DUPLICATING"
 }
 
 /** An audio effect Android has loaded, such as DTS Audio or Dolby, and whether it's on. */
-class Effect(val name: String, val on: Boolean)
+class Effect(val name: String, val on: Boolean, val session: Int = 0)
 
 /**
  * The output threads, and the orphan effects the audio chip switches itself, as DTS on the Astra, which acts on the
@@ -77,18 +82,30 @@ class Flinger(val outputs: List<Output>, val orphans: List<Effect>) {
         var game: Pair<Output, Track>? = null
         var unnamed: Pair<Output, Track>? = null
         for (o in outputs) for (t in o.tracks) {
-            if (!t.active) continue
+            if (!t.active || !t.music) continue
             when (t.usage) {
                 1 -> return o to t
                 14 -> if (game == null) game = o to t
-                0 -> if (unnamed == null) unnamed = o to t
+                else -> if (unnamed == null) unnamed = o to t
             }
         }
         return game ?: unnamed
     }
 
-    /** The effects on [o]: its own chains', and on the speaker the chip's; each once, on if any instance is. */
-    fun effects(o: Output) = (o.effects + orphans.takeIf { "AUDIO_DEVICE_OUT_SPEAKER" in o.devices }.orEmpty()).groupBy { it.name }.map { (n, e) -> Effect(n, e.any { it.on }) }
+    /**
+     * A single output holding [uid]'s paused music; several could include an older stream, so none is guessed. A clip
+     * doesn't count: a player may keep one on the mixer beside its music on a direct output, which is the one meant.
+     */
+    fun waiting(uid: Int) = outputs.singleOrNull { o -> o.tracks.any { it.uid == uid && !it.active && it.music } }
+
+    /** A music output is still awake after a pause; unrelated sound threads don't keep idle polling fast. */
+    val settling get() = outputs.any { o -> o.standby == false && o.tracks.any { it.music } && o.tracks.none { it.active } }
+
+    /** [t]'s session effects, the output-wide ones, and on the speaker the chip's; each name once. */
+    fun effects(o: Output, t: Track) = (
+        o.effects.filter { it.session <= 0 || it.session == t.session } +
+            orphans.takeIf { "AUDIO_DEVICE_OUT_SPEAKER" in o.devices }.orEmpty()
+        ).groupBy { it.name }.map { (n, e) -> Effect(n, e.any { it.on }) }
 }
 
 fun Context.flinger() = if (dumpable()) dumpsys("media.audio_flinger") { parseFlinger(it) } else null
@@ -96,7 +113,7 @@ fun Context.flinger() = if (dumpable()) dumpsys("media.audio_flinger") { parseFl
 // "  Id Active Client(pid/uid) Session Port Id S Flags Format Chn mask SRate ST Usg CT": a track's row, after the
 // type column, which is empty for a normal track, one mark for another kind and two for a fast track of one sound
 // ("F3 S"). The pid and uid may stand apart: "5190/  10255"; Android 14 prints only the pid. S is the track's state.
-private val TRACK = Regex("""^\s+(?:[A-Z?][A-Z0-9?]*\s+){0,2}(\d+)\s+(yes|no)\s+\d+(?:/\s*(\d+))?\s+\d+\s+\d+\s+(\S+)\s+0x[0-9a-fA-F]+\s+([0-9a-fA-F]{8})\s+([0-9a-fA-F]{8})\s+(\d+)\s+\d+\s+([0-9a-fA-F]+)""")
+private val TRACK = Regex("""^\s+(?:[A-Z?][A-Z0-9?]*\s+){0,2}(\d+)\s+(yes|no)\s+\d+(?:/\s*(\d+))?\s+(\d+)\s+\d+\s+(\S+)\s+0x[0-9a-fA-F]+\s+([0-9a-fA-F]{8})\s+([0-9a-fA-F]{8})\s+(\d+)\s+\d+\s+([0-9a-fA-F]+)""")
 
 /** Where the "G" (gain) and "Underruns" columns stand among those after "Usg"; null for one the table lacks. */
 private class Columns(val gain: Int?, val underruns: Int?)
@@ -122,16 +139,20 @@ private val SPACES = Regex("""\s+""")
 private val EFFECT_ID = Regex("""^Effect ID (\d+):$""")
 private val HAL_DUMP = Regex("""^Effect ID (\d+) HAL dump:$""")
 
+// Android's EFFECT_FLAG_NO_PROCESS in an effect's flags: it processes no audio, as the volume listener a Qualcomm phone
+// keeps on while music plays. Such an effect changes nothing, so it isn't listed.
+private const val NO_PROCESS = 0x00800000L
+
 // The audio chip's own switch for DTS, which the DTS:X Ultra app on the Astra sets past Android's, whose "Enabled" then
 // stays "n": in the effect's HAL dump, oldest first, as "11-15 08:21:05.530 UID 10313, 1 KVP received: DTS_ENABLE_STATE=on".
 private val CHIP_SWITCH = Regex("""^(\d\d-\d\d \d\d:\d\d:\d\d\.\d+) UID .*KVP received: DTS_ENABLE_STATE=(on|off)$""")
 
 /** An effect as the dump lists it: its id, by which its HAL dump names it, its name and Android's switch. */
-private class Found(val id: Int, val name: String, val on: Boolean)
+private class Found(val id: Int, val name: String, val on: Boolean, val session: Int)
 
 /**
  * The output threads, their tracks and effects, and the orphan effects in an audio_flinger dump. An input thread's
- * effects, as a call's echo cancelling, act on what's recorded: not counted.
+ * effects, as a call's echo canceling, act on what's recorded: not counted.
  */
 fun parseFlinger(r: BufferedReader, date: LocalDate = LocalDate.now()): Flinger? {
     val outputs = ArrayList<Output>()
@@ -148,14 +169,17 @@ fun parseFlinger(r: BufferedReader, date: LocalDate = LocalDate.now()): Flinger?
     var format = 0
     var devices = emptyList<String>()
     var flags = ""
+    var standby: Boolean? = null
     var tracks = ArrayList<Track>()
     var trackRows = 0
     var columns = Columns(null, null) // Where the table's columns after the usage stand, by its heading.
     var effectOn: Boolean? = null // The state line's "Enabled", until the effect's name.
+    var effectSession: Int? = null
     var stateNext = false
+    var silent = false // The current effect processes no audio, by its flags.
     fun close() {
         type?.let {
-            outputs += Output(it, hz, format, devices, flags, tracks, emptyList())
+            outputs += Output(it, hz, format, devices, flags, tracks, emptyList(), standby)
             found += effects
         }
         type = null
@@ -172,6 +196,7 @@ fun parseFlinger(r: BufferedReader, date: LocalDate = LocalDate.now()): Flinger?
                 format = 0
                 devices = emptyList()
                 flags = ""
+                standby = null
                 tracks = ArrayList()
                 effects = ArrayList()
                 trackRows = 0
@@ -183,6 +208,7 @@ fun parseFlinger(r: BufferedReader, date: LocalDate = LocalDate.now()): Flinger?
                 trackRows = 0
                 section = 2
             }
+            type != null && l.startsWith("  Standby: ") -> standby = l.substring(11).trim() == "yes"
             type != null && l.startsWith("  Sample rate: ") -> hz = l.substring(15).substringBefore(' ').toIntOrNull() ?: 0
             type != null && l.startsWith("  HAL format: ") -> format = HEX.find(l)?.groupValues?.get(1)?.toLong(16)?.toInt() ?: 0
             type != null && l.startsWith("  Output devices:") -> devices = DEVICE.findAll(l).map { it.value }.toList()
@@ -197,7 +223,7 @@ fun parseFlinger(r: BufferedReader, date: LocalDate = LocalDate.now()): Flinger?
                     // thread's log of earlier tracks, isn't taken for its rows.
                     trackRows--
                     TRACK.find(l)?.let { m ->
-                        val (_, active, uid, state, fmt, mask, rate, usage) = m.destructured
+                        val (_, active, uid, session, state, fmt, mask, rate, usage) = m.destructured
                         val owner = uid.toIntOrNull()
                         if (uid.isNotEmpty() && owner == null) return@let
                         val hz = rate.toIntOrNull() ?: return@let
@@ -208,7 +234,9 @@ fun parseFlinger(r: BufferedReader, date: LocalDate = LocalDate.now()): Flinger?
                         // A fast track's count may end in its current underrun mark.
                         val frames = columns.underruns?.let { rest.getOrNull(it)?.trimEnd('<', '*', '?')?.toLongOrNull() }
                         val gain = columns.gain?.let { rest.getOrNull(it)?.let(::dB) }
-                        tracks += Track(owner, plays, fmt.toLong(16).toInt(), mask.toLong(16).toInt(), hz, kind, frames, gain)
+                        // The table's Type, before the id: "S" for a static track, after "F1" and the like on a fast one.
+                        val clip = "S" in l.substring(0, m.groups[1]!!.range.first).trim().split(SPACES)
+                        tracks += Track(owner, plays, fmt.toLong(16).toInt(), mask.toLong(16).toInt(), hz, kind, frames, gain, clip, session.toIntOrNull())
                     }
                 }
             }
@@ -232,8 +260,13 @@ fun parseFlinger(r: BufferedReader, date: LocalDate = LocalDate.now()): Flinger?
             t.startsWith("Session State Registered Internal Enabled") -> stateNext = true
             stateNext -> {
                 stateNext = false
-                effectOn = t.split(SPACES).getOrNull(4)?.let { it == "y" }
+                val fields = t.split(SPACES)
+                effectSession = fields.firstOrNull()?.toIntOrNull()
+                effectOn = fields.getOrNull(4)?.let { it == "y" && fields.getOrNull(5) != "y" }
+                silent = false
             }
+            effectOn != null && t.startsWith("- flags: ") ->
+                silent = (t.removePrefix("- flags: ").substringBefore(' ').toLongOrNull(16) ?: 0L) and NO_PROCESS != 0L
             t.startsWith("- name: ") && effectOn != null -> {
                 val name = t.removePrefix("- name: ")
                 val into = when (section) {
@@ -241,16 +274,17 @@ fun parseFlinger(r: BufferedReader, date: LocalDate = LocalDate.now()): Flinger?
                     3 -> orphans
                     else -> null
                 }
-                into?.add(Found(effectId, name, effectOn == true))
+                if (!silent) effectSession?.let { into?.add(Found(effectId, name, effectOn == true, it)) }
                 effectOn = null
             }
         }
     }
     close()
-    // Each effect once, on if any instance is: by the chip's switch where it has one, else by Android's.
-    fun settle(f: List<Found>) = f.groupBy { it.name }.map { (n, e) -> Effect(n, e.any { switches[it.id]?.second ?: it.on }) }
+    // Keep sessions apart until the playing track is known; the chip's switch wins where it has one.
+    fun settle(f: List<Found>) = f.groupBy { it.session to it.name }
+        .map { (key, e) -> Effect(key.second, e.any { switches[it.id]?.second ?: it.on }, key.first) }
     return Flinger(
-        outputs.mapIndexed { i, o -> Output(o.type, o.hz, o.format, o.devices, o.flags, o.tracks, settle(found[i])) },
+        outputs.mapIndexed { i, o -> Output(o.type, o.hz, o.format, o.devices, o.flags, o.tracks, settle(found[i]), o.standby) },
         settle(orphans.filter { it.id in switches }),
     )
 }
@@ -263,6 +297,9 @@ fun formatShort(f: Int) = when (f) {
     0x4, 0x6 -> "24-bit"
     else -> codec(f) ?: "Compressed"
 }
+
+/** Whether [o] cuts [t] to 16 bits on its way to the hardware: the app hands it PCM of 24 or 32 bits, or float. */
+fun cutTo16(t: Track, o: Output) = o.format == 0x1 && t.format in 0x3..0x6
 
 /**
  * The bit rate of PCM as the app hands it to Android: rate × bits × channels, in kbps, as 2822 for 44.1 kHz float
@@ -335,7 +372,7 @@ fun outputName(o: Output) = when {
 // ---- The headphones: audio ----
 
 /** The Bluetooth headphones Android plays to, by name, and their codec (an AUDIO_FORMAT_ value, as LDAC's 0x23000000). */
-class Headphones(val name: String, val codec: Int)
+class Headphones(val name: String, val codec: Int, val address: String = "")
 
 fun Context.headphones() = if (dumpable()) dumpsys("audio") { parseHeadphones(it) } else null
 
@@ -350,8 +387,9 @@ fun parseHeadphones(r: BufferedReader): Headphones? {
         if ("DUMP TIMEOUT" in l) return null
         if ("(bt_a2dp) name:" !in l) continue
         val name = l.substringAfter("name:").substringBefore(" addr:").trim()
+        val address = l.substringAfter(" addr:", "").substringBefore(' ').trim()
         val codec = l.substringAfter(" codec: ", "").substringBefore(' ').toLongOrNull(16)?.toInt() ?: 0
-        return Headphones(name, codec)
+        return Headphones(name, codec, address)
     }
 }
 
@@ -366,6 +404,62 @@ fun codecName(f: Int) = when (f.toLong() and 0xFF000000L) {
     0x2B000000L -> "LC3"
     0x08000000L -> "Opus"
     else -> null
+}
+
+// ---- The Bluetooth codec as it runs: bluetooth_manager ----
+
+/**
+ * The codec as the phone's own Bluetooth stack runs it, where the stack encodes it itself (not where the audio chip
+ * does, whose state isn't in the dump): its rate and depth ([hz], [bits]; 0 bits where it doesn't say), and for LDAC
+ * its bit rate and quality mode ([kbps], [quality]: HIGH, MID, LOW or ABR).
+ */
+class Link(val hz: Int, val bits: Int, val kbps: Int, val quality: String)
+
+/** Read once for what plays, not at every read: on some phones the Bluetooth stack's dump itself makes the music skip. */
+fun Context.link(codec: String) = if (dumpable()) dumpsys("bluetooth_manager") { parseLink(it, codec) } else null
+
+/** A codec's name as a heading has it and as [codecName] does, alike: "aptX-HD" and "aptX HD" are "aptxhd". */
+private fun plain(name: String) = name.filter { it.isLetterOrDigit() }.lowercase()
+
+/**
+ * From the Bluetooth dump, the block of the codec in use, [codec] by its name, as "A2DP LDAC State:" with
+ * "  Config: Rate=48000 Bits=24 Mode=STEREO", "  LDAC quality mode : HIGH" and "  LDAC transmission bitrate (Kbps) :
+ * 990". Every codec has such a block, in use or not: only the one named counts. Null without that block or its rate,
+ * as from a phone whose audio chip encodes. A settings-only block is not an encoder reading: encoder details must
+ * be present too. The read ends with the block: the dump goes on for thousands of lines.
+ */
+fun parseLink(r: BufferedReader, codec: String): Link? {
+    val want = plain(codec)
+    var mine = false // Inside the block of the codec in use
+    var hz = 0
+    var bits = 0
+    var kbps = 0
+    var quality = ""
+    var encoder = false
+    while (true) {
+        val l = r.readLine() ?: break
+        if ("DUMP TIMEOUT" in l) return null
+        if (l.isBlank()) continue
+        if (!l.startsWith(" ")) { // A heading
+            if (mine) break // Past the block
+            mine = l.startsWith("A2DP ") && l.endsWith(" State:") && plain(l.removePrefix("A2DP ").removeSuffix(" State:")) == want
+            continue
+        }
+        if (!mine) continue
+        when {
+            l.startsWith("  Config: ") -> {
+                hz = l.substringAfter("Rate=", "").substringBefore(' ').toIntOrNull() ?: 0
+                bits = l.substringAfter("Bits=", "").substringBefore(' ').toIntOrNull() ?: 0
+            }
+            l.startsWith("  LDAC quality mode") -> {
+                quality = l.substringAfter(": ", "").trim()
+                if (quality.isNotEmpty()) encoder = true
+            }
+            l.startsWith("  LDAC transmission bitrate") -> kbps = l.substringAfter(": ", "").trim().toIntOrNull() ?: 0
+            l.startsWith("  Encoder interval (ms):") || l.startsWith("  PCM read counts (expected/actual)") -> encoder = true
+        }
+    }
+    return if (hz > 0 && encoder) Link(hz, bits, kbps, quality) else null
 }
 
 // ---- A USB DAC an app drives itself: usb ----
@@ -416,7 +510,7 @@ class Port(val name: String, val flags: String, val maxHz: Int, val devices: Lis
 
 class Caps(val ports: List<Port>) {
     /** A port that hands a stream on untouched, as Android 14's bit-perfect mode needs. */
-    val bitPerfect get() = ports.any { "BIT_PERFECT" in it.flags }
+    val bitPerfect get() = ports.any { "BIT_PERFECT" in it.flags && it.devices.isNotEmpty() }
 
     /** Direct PCM ports, without the mixer: not offload, not the low-latency mmap ones. */
     val direct get() = ports.filter { "DIRECT" in it.flags && "COMPRESS_OFFLOAD" !in it.flags && "MMAP" !in it.flags }
@@ -426,10 +520,11 @@ fun Context.caps() = if (dumpable()) dumpsys("media.audio_policy") { parsePolicy
 
 private val PORT = Regex("""^\s+\d+\. "([^"]*)"; 0x[0-9a-fA-F]+ \(([^)]*)\)""")
 
-/** The output ports of every module in an audio_policy dump. */
+/** The output ports of every module in an audio_policy dump; null if no output section was read. */
 fun parsePolicy(r: BufferedReader): Caps? {
     val ports = ArrayList<Port>()
     var outputs = false
+    var sawOutputs = false
     var name: String? = null
     var flags = ""
     var maxHz = 0
@@ -444,7 +539,10 @@ fun parsePolicy(r: BufferedReader): Caps? {
         if ("DUMP TIMEOUT" in l) return null
         val t = l.trim()
         when {
-            t.startsWith("- Output MixPorts") -> outputs = true
+            t.startsWith("- Output MixPorts") -> {
+                outputs = true
+                sawOutputs = true
+            }
             t.startsWith("- Input MixPorts") || t.startsWith("- Declared devices") || t.startsWith("- Audio Routes") -> {
                 close()
                 outputs = false
@@ -468,7 +566,7 @@ fun parsePolicy(r: BufferedReader): Caps? {
         }
     }
     close()
-    return Caps(ports)
+    return if (sawOutputs) Caps(ports) else null
 }
 
 // ---- The music app: media_session ----

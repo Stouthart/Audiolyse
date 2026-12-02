@@ -10,6 +10,7 @@ import java.time.LocalDate
 /** The dumps as the S25 Edge (Android 17) and the RedMagic Astra (Android 16) print them. */
 class ParseTest {
     private fun reader(s: String) = s.trimIndent().reader().buffered()
+    private fun Flinger.effectsOnMusic() = playing()!!.let { effects(it.first, it.second) }
 
     // An output thread with a track, as the S25 printed it; the pid and uid stand apart, as Android pads them.
     private val flinger = """
@@ -143,6 +144,15 @@ class ParseTest {
         assertNull(source(waiting, notification))
     }
 
+    @Test
+    fun anActiveClipDoesNotHideTheMusic() {
+        val clip = flinger.replace("131    yes", "F2 S 131    yes")
+        val f = parseFlinger(reader(clip + astra(0)))!!
+        assertEquals(10292, f.playing()!!.second.uid)
+        assertEquals(176400, f.playing()!!.second.hz)
+        assertNull(parseFlinger(reader(clip))!!.playing())
+    }
+
     // The Astra with DTS switched on in the DTS:X Ultra app: its HAL dump's newest switch, while Android's says "n".
     private val dtsOn = flinger + """
         	Effect ID 419 HAL dump:
@@ -158,7 +168,7 @@ class ParseTest {
     fun aParkedEffectActsOnNothing() {
         val f = parseFlinger(reader(flinger))!!
         assertTrue(f.orphans.isEmpty())
-        assertTrue(f.effects(f.outputs[0]).isEmpty())
+        assertTrue(f.effectsOnMusic().isEmpty())
     }
 
     // The same output on the speaker, the one the chip's DTS acts on.
@@ -169,8 +179,8 @@ class ParseTest {
         val f = parseFlinger(reader(dtsOn))!!
         assertEquals(listOf("DTS Audio"), f.orphans.map { it.name })
         assertTrue(f.orphans[0].on)
-        assertTrue(f.effects(f.outputs[0]).isEmpty()) // Not on Bluetooth: tested by ear on the Astra.
-        assertTrue(parseFlinger(reader(dtsOnSpeaker))!!.let { it.effects(it.outputs[0]) }.single().on)
+        assertTrue(f.effectsOnMusic().isEmpty()) // Not on Bluetooth: tested by ear on the Astra.
+        assertTrue(parseFlinger(reader(dtsOnSpeaker))!!.effectsOnMusic().single().on)
         val off = parseFlinger(reader(dtsOn.replace("=on", "=off")))!!
         assertFalse(off.orphans.single().on)
     }
@@ -183,13 +193,13 @@ class ParseTest {
             .replace("11-14 19:12:53.734", "12-31 23:59:59.000")
             .replace("screen_state=on", "DTS_ENABLE_STATE=off")
         val f = parseFlinger(reader(dump), LocalDate.of(2027, 1, 1))!!
-        assertTrue(f.effects(f.outputs[0]).single().on)
+        assertTrue(f.effectsOnMusic().single().on)
         val ordinary = dtsOnSpeaker.replace("screen_state=on", "DTS_ENABLE_STATE=off")
         val sameYear = parseFlinger(reader(ordinary), LocalDate.of(2026, 11, 15))!!
-        assertTrue(sameYear.effects(sameYear.outputs[0]).single().on)
+        assertTrue(sameYear.effectsOnMusic().single().on)
     }
 
-    // A call: the recording thread's echo cancelling, switched on, acts on the microphone, not on the music.
+    // A call: the recording thread's echo canceling, switched on, acts on the microphone, not on the music.
     private val recording = """
           Input thread 0xb400007f39a15650, name AudioIn_2E, tid 3301, type 3 (RECORD):
           1 Effect Chains
@@ -203,7 +213,71 @@ class ParseTest {
     @Test
     fun aRecordingsEffectsDontCount() {
         val f = parseFlinger(reader(recording + "\n" + dtsOnSpeaker))!!
-        assertEquals(listOf("DTS Audio"), f.effects(f.outputs[0]).map { it.name })
+        assertEquals(listOf("DTS Audio"), f.effectsOnMusic().map { it.name })
+    }
+
+    // A Qualcomm phone keeps its volume listener on while music plays, with or without an effect that changes the sound.
+    // Names and flags as the Legion Tab printed them: the listener's say it processes no audio, Dolby's DAP's don't.
+    @Test
+    fun anEffectThatProcessesNothingIsLeftOut() {
+        fun effect(id: Int, flags: String, name: String) = listOf(
+            "        \tEffect ID $id:", "        \t\tSession State Registered Internal Enabled Suspended:",
+            "        \t\t00905   003   y          n        y       n", "        \t\t- flags: $flags (conn. mode: insert)",
+            "        \t\t- name: $name",
+        )
+        val chain = listOf("          1 Effect Chains") + effect(501, "00C00290", "Music Volume Listener") +
+            effect(502, "00040288", "DAP") + "          Local log:"
+        val dump = flinger.replaceFirst("          0 Effect Chains\n          Local log:", chain.joinToString("\n"))
+        val f = parseFlinger(reader(dump))!!
+        assertEquals(listOf("DAP"), f.effectsOnMusic().map { it.name })
+        assertTrue(f.effectsOnMusic().single().on)
+    }
+
+    @Test
+    fun anotherSessionsEffectDoesNotChangeTheMusic() {
+        fun effect(id: Int, session: Int, on: Boolean, name: String) = """
+            Effect ID $id:
+              Session State Registered Internal Enabled Suspended:
+              $session 003 y n ${if (on) "y" else "n"} n
+              - name: $name
+        """.trimIndent()
+        val own = effect(501, 905, false, "Equalizer")
+        val other = effect(502, 889, true, "Equalizer")
+        for (chain in listOf("$own\n$other", "$other\n$own")) {
+            val dump = flinger.trimIndent().replaceFirst("  0 Effect Chains\n  Local log:", chain)
+            val f = parseFlinger(reader(dump))!!
+            val effects = f.effectsOnMusic()
+            assertEquals(listOf("Equalizer"), effects.map { it.name })
+            assertFalse(effects.single().on)
+            for (global in listOf(0, -1)) {
+                val g = parseFlinger(reader(dump.replace(chain, "$chain\n${effect(503, global, true, "Global effect")}")))!!
+                assertTrue(g.effectsOnMusic().single { it.name == "Global effect" }.on)
+            }
+        }
+    }
+
+    @Test
+    fun aSuspendedEffectIsNotOn() {
+        for ((suspended, on) in listOf("y" to false, "n" to true)) {
+            val chain = """
+                Effect ID 501:
+                  Session State Registered Internal Enabled Suspended:
+                  00905 000 y n y $suspended
+                  - name: Equalizer
+            """.trimIndent()
+            val f = parseFlinger(reader(flinger.trimIndent().replaceFirst("  0 Effect Chains\n  Local log:", chain)))!!
+            assertEquals(on, f.effectsOnMusic().single().on)
+        }
+    }
+
+    @Test
+    fun deeperPcmIntoSixteenBitsIsACut() {
+        fun track(format: Int) = Track(10301, true, format, 0x3, 48000, 1)
+        fun output(format: Int) = Output("MIXER", 48000, format, emptyList(), "", emptyList(), emptyList())
+        for (deeper in listOf(0x3, 0x4, 0x5, 0x6)) assertTrue(cutTo16(track(deeper), output(0x1)))
+        assertFalse(cutTo16(track(0x1), output(0x1))) // 16 bits stay 16.
+        assertFalse(cutTo16(track(0x5), output(0x4))) // Float into 24 bits.
+        assertFalse(cutTo16(track(0x1B000000), output(0x1))) // A compressed stream has no depth of its own.
     }
 
     // Android prints the usage in hex: the S25 printed Spotify's track with usage e (14, a game).
@@ -315,6 +389,25 @@ class ParseTest {
     }
 
     @Test
+    fun anUnroutedBitPerfectPortDoesNotBorrowAnotherPortsDevices() {
+        val dump = policy.replace("0x0000 (AUDIO_OUTPUT_FLAG_NONE)", "0x2000000 (AUDIO_OUTPUT_FLAG_BIT_PERFECT)")
+            .replaceFirst("- Supported devices (2)", "- Supported devices (0)")
+            .lineSequence().filterNot { "AUDIO_DEVICE_OUT_USB_" in it }.joinToString("\n")
+        val c = parsePolicy(reader(dump))!!
+        assertTrue(c.ports[0].devices.isEmpty())
+        assertTrue(c.ports[1].devices.isNotEmpty())
+        assertFalse(c.bitPerfect)
+    }
+
+    @Test
+    fun aFailedPolicyDumpIsNotAnUnsupportedDevice() {
+        for (dump in listOf("", "Can't find service: media.audio_policy", "Permission Denial: can't dump AudioPolicyService")) {
+            assertNull(parsePolicy(reader(dump)))
+        }
+        assertTrue(parsePolicy(reader("- Output MixPorts (0):\n- Input MixPorts (0):"))!!.ports.isEmpty())
+    }
+
+    @Test
     fun session() {
         val s = parseSession(
             reader(
@@ -344,6 +437,7 @@ class ParseTest {
             ),
         )!!
         assertEquals("Noble FoKus Amadeus", h.name)
+        assertEquals("XX:XX:XX:XX:3E:95", h.address)
         assertEquals("LDAC", codecName(h.codec))
         assertEquals("AAC", codecName(0x04000002))
     }
@@ -407,5 +501,188 @@ class ParseTest {
         assertEquals("PCM", formatLong(0x6))
         assertEquals("Bluetooth", deviceName("AUDIO_DEVICE_OUT_BLUETOOTH_A2DP"))
         assertEquals("wired headphones", deviceName("AUDIO_DEVICE_OUT_WIRED_HEADPHONE"))
+    }
+
+    // The S25's Bluetooth dump while LDAC played at 48 kHz: the send queue's counts, then every codec's block, the
+    // one in use and the others, then the peers; the dump goes on after that. Only the block of the codec in use is read.
+    private val bluetooth = """
+        Bluetooth Status
+          enabled: true
+        A2DP State:
+          TxQueue:
+          Counts (enqueue/dequeue/readbuf)                        : 16322 / 54829 / 62333
+          Counts (flushed/dropped/dropouts)                       : 0 / 1653 / 87
+          Counts (max dropped)                                    : 19
+
+          SS info:
+          alf : 1 alf_ddb : 0 dm_level : 2
+
+        A2DP LDAC State:
+          Priority: 1000000
+          Config: Rate=48000 Bits=24 Mode=STEREO
+          Selectable: Rate=44100|48000|88200|96000 Bits=16|24|32 Mode=STEREO
+          LDAC quality mode                                       : HIGH
+          LDAC transmission bitrate (Kbps)                        : 990
+          Effective MTU: 879
+
+        A2DP AptX State:
+          Priority: 3001
+          Config: Rate=NONE Bits=NONE Mode=NONE
+
+        A2DP AAC State:
+          Priority: 2001
+          Config: Rate=44100 Bits=16 Mode=STEREO
+          Encoder interval (ms): 20
+
+        A2DP Peers State:
+          Source: active peer: xx:xx:xx:xx:3e:95
+        A2DP State:
+          Counts (flushed/dropped/dropouts)                       : 9 / 9 / 9
+    """
+
+    @Test
+    fun theCodecInUseIsReadFromItsOwnBlock() {
+        val l = parseLink(reader(bluetooth), "LDAC")!!
+        assertEquals(48000, l.hz)
+        assertEquals(24, l.bits)
+        assertEquals(990, l.kbps)
+        assertEquals("HIGH", l.quality)
+        val aac = parseLink(reader(bluetooth), "AAC")!!
+        assertEquals(44100, aac.hz)
+        assertEquals(16, aac.bits)
+        assertEquals(0, aac.kbps) // Only LDAC's block names a bit rate.
+        assertEquals("", aac.quality)
+    }
+
+    @Test
+    fun aCodecWithoutARateGivesNothing() {
+        assertNull(parseLink(reader(bluetooth), "aptX")) // Its block is there, written "AptX", but names no rate.
+        assertNull(parseLink(reader(bluetooth), "LC3")) // No block at all.
+        // A phone whose audio chip encodes: no such blocks.
+        assertNull(parseLink(reader("""
+            Bluetooth Status
+              enabled: true
+              A2dpOffloadEnabled: true
+        """), "LDAC"))
+        assertNull(parseLink(reader("""
+            A2DP LDAC State:
+              Priority: 1000000
+            DUMP TIMEOUT (2000ms) EXPIRED
+        """), "LDAC"))
+    }
+
+    @Test
+    fun codecSettingsAloneAreNotAnEncoderReading() {
+        for (codec in listOf("LDAC", "AAC", "SBC", "aptX-HD", "Opus")) {
+            val dump = """
+                Bluetooth Status
+                  A2dpOffloadEnabled: true
+                A2DP $codec State:
+                  Priority: 1000000
+                  Config: Rate=48000 Bits=32 Mode=STEREO
+                  Selectable: Rate=44100|48000|96000 Bits=16|24|32 Mode=STEREO
+                  Local capability: Rate=44100|48000|96000 Bits=16|24|32 Mode=STEREO
+                A2DP Other State:
+                  Encoder interval (ms): 20
+            """.trimIndent()
+            assertNull(codec, parseLink(reader(dump), codec))
+            val detail = if (codec == "Opus") "PCM read counts (expected/actual) : 1 / 1" else "Encoder interval (ms): 20"
+            val software = dump.replace("A2DP Other State:", "  $detail\nA2DP Other State:")
+            assertEquals(48000, parseLink(reader(software), codec)!!.hz)
+        }
+    }
+
+    @Test
+    fun anOutputSaysWhetherItSleeps() {
+        val f = parseFlinger(reader(flinger))!!
+        assertEquals(false, f.outputs[0].standby)
+        assertNull(f.outputs[1].standby) // Its block has no such line.
+        assertFalse(f.settling) // Awake, but a track plays on it.
+        assertNull(f.waiting(10255)) // Its inactive ringtone is not paused music.
+        assertNull(f.waiting(10301)) // Its track plays.
+    }
+
+    @Test
+    fun anOutputAwakeAfterAPauseIsSettling() {
+        fun paused(standby: String) = parseFlinger(reader("""
+            Output thread 0xb400007a160da0b0, name AudioOut_975, tid 7817, type 1 (DIRECT):
+              Standby: $standby
+              Sample rate: 48000 Hz
+              HAL format: 0x6 (AUDIO_FORMAT_PCM_24_BIT_PACKED)
+              Output devices: 0x80 (AUDIO_DEVICE_OUT_BLUETOOTH_A2DP)
+              AudioStreamOut: 0xb4000078960c8110 flags 0x1 (AUDIO_OUTPUT_FLAG_DIRECT)
+              1 Tracks of which 0 are active
+                Type     Id Active Client(pid/uid) Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT  G db  L dB
+                        236     no 10989/ 10292    1425     377 P  0x000 00000006 00000003  48000  3   1  0     0     0
+              0 Effect Chains
+        """))!!
+        assertTrue(paused("no").settling)
+        assertEquals(false, paused("no").waiting(10292)!!.standby)
+        assertFalse(paused("yes").settling)
+        assertEquals(true, paused("yes").waiting(10292)!!.standby)
+    }
+
+    @Test
+    fun aPausedMusicTrackWinsOverTheAppsOtherSounds() {
+        fun output(usage: Int, asleep: Boolean) = Output("MIXER", 48000, 1, emptyList(), "",
+            listOf(Track(10001, false, 1, 3, 48000, usage)), emptyList(), asleep)
+        val notification = output(5, true)
+        val media = output(1, false)
+        val f = Flinger(listOf(notification, media), emptyList())
+        assertEquals(media, f.waiting(10001))
+        assertNull(Flinger(listOf(notification), emptyList()).waiting(10001))
+    }
+
+    @Test
+    fun unrelatedSoundThreadsDoNotKeepIdlePollingFast() {
+        val notification = Output("MIXER", 48000, 1, emptyList(), "",
+            listOf(Track(10001, false, 1, 3, 48000, 5)), emptyList(), false)
+        assertFalse(Flinger(listOf(notification), emptyList()).settling)
+    }
+
+    @Test
+    fun aPausedClipDoesNotKeepIdlePollingFast() {
+        val dump = flinger.replace("131    yes", "F2 S 131     no")
+        assertFalse(parseFlinger(reader(dump))!!.settling)
+    }
+
+    @Test
+    fun severalPausedMusicOutputsDoNotGuessWhichOneWasPlaying() {
+        fun output(asleep: Boolean) = Output("DIRECT", 48000, 1, emptyList(), "",
+            listOf(Track(10001, false, 1, 3, 48000, 1)), emptyList(), asleep)
+        assertNull(Flinger(listOf(output(true), output(false)), emptyList()).waiting(10001))
+    }
+
+    @Test
+    fun aClipBesideThePausedMusicIsNotTheMusic() {
+        // A player's moment of silence, loaded whole, on the mixer, and its paused music on a direct output: as the
+        // Astra lists them.
+        val f = parseFlinger(reader("""
+            Output thread 0xb400007b07e07650, name AudioOut_1D, tid 2935, type 0 (MIXER):
+              Standby: yes
+              Sample rate: 48000 Hz
+              HAL format: 0x3 (AUDIO_FORMAT_PCM_32_BIT)
+              Output devices: 0x80 (AUDIO_DEVICE_OUT_BLUETOOTH_A2DP)
+              AudioStreamOut: 0xb4000078960c2550 flags 0x8 (AUDIO_OUTPUT_FLAG_DEEP_BUFFER)
+              1 Tracks of which 0 are active
+                Type     Id Active Client(pid/uid) Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT  G db  L dB
+                   S   1390     no   14410/  10292   10625    2311 p  0x600 00000001 00000001  48000  3   1  2     0     0
+              0 Effect Chains
+            Output thread 0xb400007a160da0b0, name AudioOut_F4D, tid 21486, type 1 (DIRECT):
+              Standby: no
+              Sample rate: 48000 Hz
+              HAL format: 0x6 (AUDIO_FORMAT_PCM_24_BIT_PACKED)
+              Output devices: 0x80 (AUDIO_DEVICE_OUT_BLUETOOTH_A2DP)
+              AudioStreamOut: 0xb4000078960c8110 flags 0x1 (AUDIO_OUTPUT_FLAG_DIRECT)
+              1 Tracks of which 0 are active
+                Type     Id Active Client(pid/uid) Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT  G db  L dB
+                       1391     no   14410/  10292   10633    2315 P  0x000 00000006 00000003  48000  3   1  0     0     0
+              0 Effect Chains
+        """))!!
+        assertTrue(f.outputs[0].tracks.single().clip)
+        assertFalse(f.outputs[1].tracks.single().clip)
+        assertEquals("DIRECT", f.waiting(10292)!!.type)
+        assertEquals(false, f.waiting(10292)!!.standby)
+        assertTrue(f.settling) // The direct output is still awake.
     }
 }

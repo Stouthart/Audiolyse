@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- A row of This device or Audio path: what it is and what was read, its verdict at the end as a badge, as the
-     source's format is: its colour from the verdict (in code), its text in the ground's colour. -->
+     source's format is: its color from the verdict (in code), its text in the ground's color. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"

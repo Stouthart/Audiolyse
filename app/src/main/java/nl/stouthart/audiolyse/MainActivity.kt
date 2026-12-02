@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioMixerAttributes
 import android.media.AudioPlaybackConfiguration
 import android.os.Build
 import android.os.Bundle
@@ -41,7 +42,7 @@ private var View.shown: Boolean
         visibility = if (v) View.VISIBLE else View.GONE
     }
 
-/** A row's verdict: good (green), a problem (orange), or neither (grey); none hides it. */
+/** A row's verdict: good (green), a problem (orange), or neither (gray); none hides it. */
 private data class Row(val key: Int, val value: String, val chip: String? = null, val color: Int = R.color.text2)
 
 /** The one screen: what plays and its verdict, This device, the Audio path, and the settings. Read-only. */
@@ -70,6 +71,18 @@ class MainActivity : Activity() {
     private val apps = HashMap<Int, String?>() // Each uid's package, and each package's name: asked of Android once.
     private val labels = HashMap<String, String>()
     private val tick = Runnable { if (started) read() }
+    // The codec as the Bluetooth stack runs it, read once for what linkKey names: the headphones, their codec and the
+    // output's rate. Not again until one of those changes or the screen comes back: on some phones that read itself
+    // makes the music skip.
+    private var link: Link? = null
+    private var linkKey: String? = null
+    private var linkGeneration = 0L
+
+    private fun forgetLink() {
+        link = null
+        linkKey = null
+        linkGeneration++
+    }
 
     // Any app's playback starting, pausing or stopping, while visible: read once it settled.
     private val playback = object : AudioManager.AudioPlaybackCallback() {
@@ -83,7 +96,10 @@ class MainActivity : Activity() {
     private val devices = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = changed()
 
-        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = changed()
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            if (removed.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }) forgetLink()
+            changed()
+        }
 
         private fun changed() {
             capsStale = true
@@ -235,6 +251,7 @@ class MainActivity : Activity() {
         audio.unregisterAudioDeviceCallback(devices)
         main.removeCallbacks(tick)
         tapped = 0L // Back on screen, the first read shows what is.
+        forgetLink() // A late answer from this start must not fill the next start's cache.
         super.onStop()
     }
 
@@ -249,6 +266,8 @@ class MainActivity : Activity() {
         val at = SystemClock.uptimeMillis()
         val needCaps = capsStale
         capsStale = false // A device that comes or goes during the read marks it stale again.
+        val keyWas = linkKey
+        val generation = linkGeneration
         runCatching {
             // All of it is handed over here, on the main thread: a read that handed over more from its own thread
             // could find the pool shut meanwhile, as when Android rebuilds the screen, and that stops the app.
@@ -266,6 +285,12 @@ class MainActivity : Activity() {
                 val music = f?.playing() // Once a read: what shows and how soon the next read comes go by the same.
                 // The headphones' codec only while music plays to them: the audio service's dump is the longest.
                 val h = if (music?.first?.devices?.any { "BLUETOOTH_A2DP" in it } == true) headphones() else null
+                // The codec as the phone's own Bluetooth stack runs it, where it tells: once, for other headphones,
+                // another codec or another rate than the last read was for.
+                val codec = h?.let { codecName(it.codec) }
+                val key = if (h != null && codec != null && music != null) "${h.address}|${h.name}|$codec|${music.first.hz}" else null
+                val readLink = key != null && key != keyWas
+                val l = if (readLink && codec != null) link(codec) else null
                 // Each with a deadline: one that never answers would leave the read unfinished, and the screen unrefreshed.
                 val s = runCatching { sf.get(READ_MS, TimeUnit.MILLISECONDS) }.getOrNull()
                 val c = runCatching { cf?.get(READ_MS, TimeUnit.MILLISECONDS) }.getOrNull()
@@ -273,6 +298,17 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     reading = false
                     if (!started) return@runOnUiThread
+                    if (generation != linkGeneration) {
+                        if (readAgain) {
+                            readAgain = false
+                            read()
+                        } // Otherwise the device callback's delayed read is already waiting.
+                        return@runOnUiThread
+                    }
+                    if (readLink) { // Also when it gave nothing, as on a phone whose chip encodes: not asked again.
+                        link = l
+                        linkKey = key
+                    }
                     // A failed read is tried again next time; the last good one stays meanwhile.
                     if (needCaps) if (c != null) caps = c else capsStale = true
                     if (readAgain) {
@@ -282,8 +318,9 @@ class MainActivity : Activity() {
                     // With DUMP, the music app's own state; without, only whether anything plays.
                     val p = s?.playing ?: audio.isMusicActive.takeIf { it }
                     if (heeds(at, p)) playButton(p)
-                    show(f, music, s, h, u)
-                    main.postDelayed(tick, if (music != null || s?.playing == true) POLL_MS else IDLE_MS)
+                    show(f, music, s, h, u, link.takeIf { key != null && key == linkKey })
+                    // Soon again too while an output is still awake after its music paused: it sleeps within seconds.
+                    main.postDelayed(tick, if (music != null || s?.playing == true || f?.settling == true) POLL_MS else IDLE_MS)
                 }
                 }
         }.onFailure { // Refused once the screen is gone.
@@ -315,7 +352,7 @@ class MainActivity : Activity() {
         state.shown = true
     }
 
-    /** The app's line: [what] in blue, as Playing, then the rest in grey. */
+    /** The app's line: [what] in blue, as Playing, then the rest in gray. */
     private fun meta(what: String, rest: String?) {
         meta.text = SpannableString(listOfNotNull(what, rest).joinToString(" · ")).apply {
             setSpan(ForegroundColorSpan(getColor(R.color.accent_text)), 0, what.length, 0)
@@ -330,7 +367,7 @@ class MainActivity : Activity() {
 
     private fun app(uid: Int) = apps.getOrPut(uid) { packageManager.getPackagesForUid(uid)?.firstOrNull() }
 
-    private fun show(f: Flinger?, p: Pair<Output, Track>?, s: Session?, h: Headphones?, u: List<Dac>?) {
+    private fun show(f: Flinger?, p: Pair<Output, Track>?, s: Session?, h: Headphones?, u: List<Dac>?, l: Link?) {
         showDevice(f)
         if (!dumpable()) {
             name.setText(R.string.needs_dump)
@@ -391,10 +428,15 @@ class MainActivity : Activity() {
         if (p == null) {
             state.shown = false
             pathSummary.setText(if (elsewhere) R.string.not_through_android else R.string.path_idle)
-            rows(pathRows, emptyList())
+            // While the app waits, the output that holds its track: awake a moment after the pause, then asleep.
+            val waits = if (elsewhere) null else uid?.let { f?.waiting(it) }?.takeIf { it.standby != null }
+            rows(pathRows, listOfNotNull(waits?.let {
+                Row(R.string.output, getString(R.string.kind_rate, outputName(it), khz(it.hz), formatShort(it.format)),
+                    getString(if (it.standby == true) R.string.chip_asleep else R.string.chip_awake))
+            }))
             return
         }
-        showPath(f ?: return, p.first, p.second, name.text.toString(), h) // What plays came from f: it is there.
+        showPath(f ?: return, p.first, p.second, name.text.toString(), h, l) // What plays came from f: it is there.
     }
 
     /** An app that sends the music to [dac] itself: Android doesn't see its format, so none is shown, and no mixer. */
@@ -408,15 +450,28 @@ class MainActivity : Activity() {
     }
 
     /** The verdict under the source, and the Audio path's rows. */
-    private fun showPath(f: Flinger, o: Output, t: Track, app: String, h: Headphones?) {
+    private fun showPath(f: Flinger, o: Output, t: Track, app: String, h: Headphones?, l: Link?) {
         val to = o.devices.firstOrNull()?.let { deviceName(it) } ?: "?"
+        val effects = f.effects(o, t)
+        val on = effects.filter { it.on }.joinToString(", ") { it.name }
+        val cut = cutTo16(t, o)
+        // What changes the sound without resampling it: an effect first, else bits cut off.
+        val change = when {
+            on.isNotEmpty() -> getString(R.string.effect_on, on)
+            cut -> getString(R.string.cut_to, formatShort(o.format))
+            else -> null
+        }
         when {
-            !o.mixed -> { // By the output's rate, as the Output row below has it; without one, the words alone
+            o.mixed && t.hz != o.hz -> state(R.drawable.ic_warning, R.color.warning, getString(R.string.resampled, khz(t.hz), khz(o.hz)))
+            change != null -> {
+                val text = if (o.hz > 0) getString(R.string.changed, change, khz(o.hz), to) else change
+                state(R.drawable.ic_warning, R.color.warning, text)
+            }
+            o.mixed -> state(R.drawable.ic_check, R.color.success, getString(R.string.not_resampled, khz(t.hz), to))
+            else -> { // By the output's rate, as the Output row below has it; without one, the words alone
                 val text = if (o.hz > 0) getString(R.string.direct, khz(o.hz), to) else getString(R.string.direct_verdict)
                 state(R.drawable.ic_check, R.color.success, text)
             }
-            t.hz == o.hz -> state(R.drawable.ic_check, R.color.success, getString(R.string.not_resampled, khz(t.hz), to))
-            else -> state(R.drawable.ic_warning, R.color.warning, getString(R.string.resampled, khz(t.hz), khz(o.hz)))
         }
         pathSummary.text = getString(R.string.path_summary, app, outputName(o).lowercase(), khz(o.hz), to.removePrefix("the "))
         val rows = ArrayList<Row>()
@@ -426,11 +481,18 @@ class MainActivity : Activity() {
         val mixer = getString(R.string.rate_depth, khz(o.hz), formatShort(o.format))
         if (o.mixed) rows += if (t.hz == o.hz) Row(R.string.mixer, mixer, getString(R.string.chip_same_rate), R.color.success)
         else Row(R.string.mixer, mixer, getString(R.string.chip_resamples), R.color.warning)
+        if (cut) {
+            val depths = getString(R.string.depth_change, formatShort(t.format), formatShort(o.format))
+            rows += Row(R.string.bit_depth, depths, getString(R.string.chip_reduced), R.color.warning)
+        }
         rows += Row(R.string.device, to.removePrefix("the ").replaceFirstChar { it.uppercase() })
-        rows += effectsRow(f.effects(o))
+        rows += effectsRow(effects)
         underrunsRow(t)?.let { rows += it }
         gainRow(t)?.let { rows += it }
-        if (o.devices.any { "BLUETOOTH_A2DP" in it }) rows += bluetoothRow(h)
+        if (o.devices.any { "BLUETOOTH_A2DP" in it }) {
+            rows += bluetoothRow(h)
+            if (l != null) rows += codecRow(l, o)
+        }
         rows(pathRows, rows)
     }
 
@@ -471,7 +533,24 @@ class MainActivity : Activity() {
         else Row(R.string.effects, text, getString(R.string.chip_off), R.color.success)
     }
 
-    /** The headphones and their codec; LDAC with Hi-Res, as its badge has it. Its rate isn't in the dump. */
+    /**
+     * The codec as the phone's Bluetooth stack runs it, against the rate the output hands it: the same in green, or
+     * another in orange, as the music is then resampled on its way to the headphones.
+     */
+    private fun codecRow(l: Link, o: Output): Row {
+        val text = listOfNotNull(
+            if (l.bits > 0) getString(R.string.rate_depth, khz(l.hz), getString(R.string.bits, l.bits)) else khz(l.hz),
+            getString(R.string.kbps, l.kbps).takeIf { l.kbps > 0 },
+            l.quality.ifEmpty { null },
+        ).joinToString(" · ")
+        return when {
+            o.hz <= 0 -> Row(R.string.codec, text)
+            o.hz == l.hz -> Row(R.string.codec, text, getString(R.string.chip_same_rate), R.color.success)
+            else -> Row(R.string.codec, text, getString(R.string.chip_resamples), R.color.warning)
+        }
+    }
+
+    /** The headphones and their codec; LDAC with Hi-Res, as its badge has it. Its rate is the Codec row's, where read. */
     private fun bluetoothRow(h: Headphones?): Row {
         h ?: return Row(R.string.bluetooth, getString(R.string.codec_unreadable))
         val codec = codecName(h.codec)
@@ -482,10 +561,14 @@ class MainActivity : Activity() {
     /** What the phone can do: bit-perfect over USB, direct output, a USB DAC, the mixer's rates now. */
     private fun showDevice(f: Flinger?) {
         val rows = ArrayList<Row>()
+        val dac = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
         caps?.let { c ->
-            // Without it, a limit of the phone rather than a fault: grey, not orange.
-            rows += if (c.bitPerfect) Row(R.string.bit_perfect, getString(R.string.bit_perfect_yes), getString(R.string.chip_yes), R.color.success)
-            else Row(R.string.bit_perfect, getString(R.string.bit_perfect_no), getString(R.string.chip_no))
+            // Without it, a limit of the phone rather than a fault: gray, not orange.
+            rows += if (c.bitPerfect) {
+                val text = if (dac != null && lacks441(dac)) R.string.bit_perfect_not_441 else R.string.bit_perfect_yes
+                Row(R.string.bit_perfect, getString(text), getString(R.string.chip_yes), R.color.success)
+            } else Row(R.string.bit_perfect, getString(R.string.bit_perfect_no), getString(R.string.chip_no))
             // Where skipping the mixer matters for music: headphones, wired or Bluetooth (a direct stream reaches the codec
             // at its own rate, as a player that asks for it shows), a USB DAC, line out, HDMI. Not the speaker or a call.
             val music = listOf(
@@ -499,8 +582,6 @@ class MainActivity : Activity() {
             rows += if (direct.isEmpty()) Row(R.string.direct_output, getString(R.string.direct_none), getString(R.string.chip_none))
             else Row(R.string.direct_output, if (top > 0) getString(R.string.up_to, list, khz(top)) else list, getString(R.string.chip_direct), R.color.success)
         }
-        val dac = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            .firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
         rows += if (dac == null) Row(R.string.usb_dac, getString(R.string.usb_none), getString(R.string.chip_none))
         else {
             val top = dac.sampleRates.maxOrNull()
@@ -515,8 +596,15 @@ class MainActivity : Activity() {
         rows(deviceRows, rows)
     }
 
+    /** Whether bit-perfect mode lists rates for [dac], and 44.1 kHz, as nearly all music is, isn't one of them. */
+    private fun lacks441(dac: AudioDeviceInfo): Boolean {
+        val rates = runCatching { audio.getSupportedMixerAttributes(dac) }.getOrNull().orEmpty()
+            .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }.map { it.format.sampleRate }
+        return rates.isNotEmpty() && 44100 !in rates
+    }
+
     /**
-     * [rows] into [parent], 20dp below the title, 8dp apart, each with its verdict in its colour. Only when they
+     * [rows] into [parent], 20dp below the title, 8dp apart, each with its verdict in its color. Only when they
      * changed: drawn again every read, TalkBack would lose its place, and the screen redo its layout for nothing.
      */
     private fun rows(parent: LinearLayout, rows: List<Row>) {
