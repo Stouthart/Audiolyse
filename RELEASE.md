@@ -1,8 +1,17 @@
-<!-- 1.3 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 2.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 2.0 - December 2026
+
+- **Relay:** a music app that goes through Android's mixer can play past it instead, at its own rate: Android's capture takes the app's sound, and Audiolyse plays it on a direct output. It takes a relay that runs as the adb shell, started from a computer once per restart of the phone; the README has the line. **Relay audio** shows in **App settings** once the relay has run on the phone, Off or On, and while on, how it stands, such as **Relaying** and the app's name, or **Not relaying** and why. Android's capture gives 16-bit.
+- **Relayed:** the verdict reads **Relayed · direct 44.1 kHz to Bluetooth**, and **Audio path** follows the sound from the app's **Capture** through Audiolyse to the device.
+- **Cards fold:** **Audio path** and **This device** open and close with a tap on their title, as **App settings** does; closed, each sums itself up in one line. **Audio path** is open each time the app opens. The order is Audio path, This device, App settings.
+- **Labels:** **Source** has the style of the other labels.
+- **Bit rates in kb/s:** the **Source** and the **Codec** row write a bit rate as `990 kb/s`, rather than `990 kbps`.
+- **Permissions, for Relay alone:** network access, to reach the relay on the phone itself; a service in the foreground while Relay is on, with a notification, asked for as **Relay audio** is turned On; and keeping the phone awake while it relays. Nothing leaves the phone.
 
 ## 1.3 - December 2026
 

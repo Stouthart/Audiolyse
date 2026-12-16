@@ -67,13 +67,8 @@
                 android:visibility="gone">
 
                 <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.08"
-                    android:text="@string/source"
-                    android:textAllCaps="true"
-                    android:textColor="@color/text"
-                    android:textSize="13sp" />
+                    style="@style/Label"
+                    android:text="@string/source" />
 
                 <!-- The Play/Pause button sits in this row, so the spec line below has the full width. At its height
                      whether it shows or not, so the panel doesn't jump when it comes or goes. -->
@@ -147,15 +142,25 @@
                 android:visibility="gone" />
         </LinearLayout>
 
-        <!-- This device: what the phone itself can do. -->
+        <!-- Audio path: what Android does with what plays, step by step. It opens and closes as App settings does, but is open
+             at each start; closed, the path in one line. -->
         <LinearLayout
             style="@style/Card"
-            android:layout_marginTop="16dp">
+            android:layout_marginTop="16dp"
+            android:animateLayoutChanges="true">
 
+            <!-- To tap, the whole card while closed, as App settings' title row. -->
             <LinearLayout
+                android:id="@+id/path_header"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal">
+                android:layout_marginStart="-20dp"
+                android:layout_marginTop="-20dp"
+                android:layout_marginEnd="-20dp"
+                android:layout_marginBottom="-20dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="20dp">
 
                 <View
                     android:layout_width="4dp"
@@ -163,50 +168,10 @@
                     android:background="@drawable/bar" />
 
                 <LinearLayout
-                    android:layout_width="match_parent"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="16dp"
-                    android:orientation="vertical">
-
-                    <TextView
-                        style="@style/Title"
-                        android:text="@string/this_device" />
-
-                    <TextView
-                        android:id="@+id/device_summary"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:textColor="@color/text2"
-                        android:textSize="15sp" />
-                </LinearLayout>
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/device_rows"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical" />
-        </LinearLayout>
-
-        <!-- Audio path: what Android does with what plays, step by step. -->
-        <LinearLayout
-            style="@style/Card"
-            android:layout_marginTop="16dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal">
-
-                <View
-                    android:layout_width="4dp"
-                    android:layout_height="match_parent"
-                    android:background="@drawable/bar" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="16dp"
+                    android:layout_weight="1"
                     android:orientation="vertical">
 
                     <TextView
@@ -220,6 +185,14 @@
                         android:textColor="@color/text2"
                         android:textSize="15sp" />
                 </LinearLayout>
+
+                <ImageView
+                    android:id="@+id/path_chevron"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_marginEnd="-6dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_expand" />
             </LinearLayout>
 
             <LinearLayout
@@ -227,6 +200,67 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
+        </LinearLayout>
+
+        <!-- This device: what the phone itself can do. It opens and closes as App settings does; closed, the device's name and
+             its Android. -->
+        <LinearLayout
+            style="@style/Card"
+            android:layout_marginTop="16dp"
+            android:animateLayoutChanges="true">
+
+            <!-- To tap, the whole card while closed, as App settings' title row. -->
+            <LinearLayout
+                android:id="@+id/device_header"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="-20dp"
+                android:layout_marginTop="-20dp"
+                android:layout_marginEnd="-20dp"
+                android:layout_marginBottom="-20dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="20dp">
+
+                <View
+                    android:layout_width="4dp"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/bar" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="16dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/Title"
+                        android:text="@string/this_device" />
+
+                    <TextView
+                        android:id="@+id/device_summary"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/text2"
+                        android:textSize="15sp" />
+                </LinearLayout>
+
+                <ImageView
+                    android:id="@+id/device_chevron"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_marginEnd="-6dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_expand" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/device_rows"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- Settings: the title row opens and closes the card; closed at first, then as it was left. The title row
@@ -277,6 +311,46 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:visibility="gone">
+
+                <!-- Relay audio: the music app's sound past Android's mixer, by way of the relay the adb shell runs.
+                     Shown once the relay has run on this device, or while it is on; while on, how it stands under
+                     it. -->
+                <LinearLayout
+                    android:id="@+id/detour_setting"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <TextView
+                        style="@style/Label"
+                        android:layout_marginTop="20dp"
+                        android:text="@string/detour_setting" />
+
+                    <nl.stouthart.audiolyse.Choices
+                        android:id="@+id/detour"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp">
+
+                        <TextView
+                            style="@style/Segment"
+                            android:text="@string/off" />
+
+                        <TextView
+                            style="@style/Segment"
+                            android:text="@string/on" />
+                    </nl.stouthart.audiolyse.Choices>
+
+                    <TextView
+                        android:id="@+id/detour_summary"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:textColor="@color/text2"
+                        android:textSize="15sp"
+                        android:visibility="gone" />
+                </LinearLayout>
 
                 <TextView
                     style="@style/Label"

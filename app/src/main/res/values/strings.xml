@@ -9,7 +9,7 @@
     <string name="shows_when_playing">Shows once it plays</string>
     <!-- The app says it plays, but Android has no track for it. -->
     <string name="not_through_android">Not through Android, as when cast</string>
-    <string name="kbps">%1$d kbps</string> <!-- The source's bit rate, at the end of its spec line. -->
+    <string name="kbps">%1$d kb/s</string> <!-- The source's bit rate, at the end of its spec line. -->
     <string name="play">Play</string> <!-- The music app's, by the key a headset's button sends. -->
     <string name="pause">Pause</string>
 
@@ -24,15 +24,20 @@
     <string name="own_state">Past Android · the app drives the %1$s itself</string>
     <string name="own_path">%1$s → own USB driver → %2$s</string>
     <string name="own_output">The app\'s own USB driver</string>
+    <!-- A music app's sound relayed: captured at its rate, then on this app's own output. -->
+    <string name="detour_direct">Relayed · direct %1$s to %2$s</string>
+    <string name="detour_not_resampled">Relayed · not resampled · %1$s to %2$s</string>
+    <string name="detour_path">%1$s → Audiolyse → %2$s %3$s → %4$s</string> <!-- "Player → Audiolyse → direct 44.1 kHz → Bluetooth". -->
 
     <string name="this_device">This device</string>
     <string name="device_summary">%1$s · Android %2$s</string> <!-- The phone's name and its Android version. -->
     <string name="spec">%1$s · %2$s</string> <!-- "Decoded by the audio chip · Stereo". -->
-    <string name="spec_rate">%1$s · %2$s · %3$s</string> <!-- "PCM float · Stereo · 2822 kbps". -->
-    <string name="path_summary">%1$s → %2$s %3$s → %4$s</string> <!-- "Spotify → deep buffer 48 kHz → Bluetooth". -->
+    <string name="spec_rate">%1$s · %2$s · %3$s</string> <!-- "PCM float · Stereo · 2822 kb/s". -->
+    <string name="path_summary">%1$s → %2$s %3$s → %4$s</string> <!-- "Player → deep buffer 48 kHz → Bluetooth". -->
     <string name="audio_path">Audio path</string>
     <string name="path_idle">Shows once something plays</string>
 
+    <string name="capture">Capture</string> <!-- The relay's: where Android hands the app's sound over. -->
     <string name="output">Output</string>
     <string name="mixer">Mixer</string>
     <string name="bit_depth">Bit depth</string>
@@ -91,11 +96,24 @@
     <string name="chip_awake">Awake</string> <!-- An output a moment after its music paused. -->
     <string name="chip_asleep">Asleep</string>
 
+    <string name="detour">Relay</string>
+    <string name="detour_setting">Relay audio</string> <!-- In App settings, above Off and On. -->
+    <string name="the_music_app">the music app</string> <!-- One without a name Android shows. -->
+    <string name="off">Off</string>
+    <string name="on">On</string>
+    <string name="detour_connecting">Connecting to the relay</string>
+    <string name="detour_ready">Waiting for a music app</string>
+    <string name="detour_left_direct">Not relaying %1$s · already direct</string> <!-- The app's name; the relay leaves it. -->
+    <string name="detour_left_mixer">Not relaying %1$s · no direct output</string> <!-- The app's name: no direct output for its rate here. -->
+    <string name="detour_playing">Relaying %1$s</string> <!-- The app's name: "Relaying Player". -->
+    <string name="detour_absent">Not running</string>
+    <string name="detour_refused">Android refused the relay</string>
+
     <string name="needs_dump">Needs DUMP</string>
     <string name="dump_hint">Grant it once from a computer: adb shell pm grant nl.stouthart.audiolyse android.permission.DUMP</string>
 
     <string name="app_settings">App settings</string>
-    <string name="expanded">Expanded</string> <!-- The App settings card's state, for TalkBack. -->
+    <string name="expanded">Expanded</string> <!-- A folding card's state, for TalkBack. -->
     <string name="collapsed">Collapsed</string>
     <string name="appearance">Appearance</string>
     <string name="system">System</string> <!-- Follows the device. -->

@@ -1,7 +1,10 @@
 package nl.stouthart.audiolyse
 
+import android.Manifest
 import android.animation.LayoutTransition
 import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Paint
 import android.graphics.Rect
@@ -14,9 +17,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.SpannableString
+import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.KeyEvent
@@ -35,6 +40,8 @@ private const val MEDIA_QUIET_MS = 300L // Playback notices come several to a ch
 private const val FRESH_MS = 1500L // After a Play/Pause tap, the music app's own state settles within this.
 
 private const val SETTINGS_OPEN = "settings_open" // In the screen's saved state: the App settings card is open
+private const val DEVICE_OPEN = "device_open" // And This device
+private const val PATH_OPEN = "path_open" // And Audio path, which is open unless closed
 
 private var View.shown: Boolean
     get() = visibility == View.VISIBLE
@@ -45,7 +52,10 @@ private var View.shown: Boolean
 /** A row's verdict: good (green), a problem (orange), or neither (gray); none hides it. */
 private data class Row(val key: Int, val value: String, val chip: String? = null, val color: Int = R.color.text2)
 
-/** The one screen: what plays and its verdict, This device, the Audio path, and the settings. Read-only. */
+/**
+ * The one screen: what plays and its verdict, Relay, the Audio path, This device, and the settings. It reads Android's
+ * audio state; Relay, while on, plays a music app's sound itself, past the mixer.
+ */
 class MainActivity : Activity() {
     private val audio by lazy { getSystemService(AudioManager::class.java) }
     private val main = Handler(Looper.getMainLooper())
@@ -61,6 +71,13 @@ class MainActivity : Activity() {
     private lateinit var deviceRows: LinearLayout
     private lateinit var pathSummary: TextView
     private lateinit var pathRows: LinearLayout
+    private lateinit var pathHeader: View
+    private lateinit var pathChevron: View
+    private lateinit var detourSetting: View
+    private lateinit var detourSummary: TextView
+    private val pid = Process.myPid() // Relay's track is this process's: not what plays, but where it goes.
+    private val detourTold: () -> Unit = { main.post { if (started) detourSetting() } }
+    private var left: String? = null // Why the relay leaves the music app that plays as it is, for Relay's line
     private var started = false // Between onStart and onStop.
     private var reading = false // One read at a time; one more if asked meanwhile.
     private var readAgain = false
@@ -139,26 +156,35 @@ class MainActivity : Activity() {
         deviceRows = findViewById(R.id.device_rows)
         pathSummary = findViewById(R.id.path_summary)
         pathRows = findViewById(R.id.path_rows)
+        pathHeader = findViewById(R.id.path_header)
+        pathChevron = findViewById(R.id.path_chevron)
+        detourSetting = findViewById(R.id.detour_setting)
+        detourSummary = findViewById(R.id.detour_summary)
+        detour()
         findViewById<TextView>(R.id.copyright).text = getString(R.string.copyright, BuildConfig.VERSION_NAME)
         val device = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
         deviceSummary.text = getString(R.string.device_summary, device, Build.VERSION.RELEASE)
         appearance()
-        fold(b)
+        fold(b?.getBoolean(PATH_OPEN, true) != false, R.id.path_header, R.id.path_rows, R.id.path_chevron)
+        fold(b?.getBoolean(DEVICE_OPEN) == true, R.id.device_header, R.id.device_rows, R.id.device_chevron)
+        fold(b?.getBoolean(SETTINGS_OPEN) == true, R.id.settings_header, R.id.settings_body, R.id.settings_chevron)
     }
 
     /**
-     * The App settings card opens and closes with a tap on its title row, the whole card while closed. Closed at each
-     * start; open again only where Android rebuilds the screen it was open on, as for a new Appearance ([saved]).
+     * The Relay, Audio path, This device and App settings cards open and close with a tap on their title row, the
+     * whole card while closed.
+     * As [saved] has it: Audio path open at each start, the others closed; where Android rebuilds the screen, as for a
+     * new Appearance, each as it was left.
      */
-    private fun fold(saved: Bundle?) {
-        val header: View = findViewById(R.id.settings_header)
-        val body: View = findViewById(R.id.settings_body)
-        val chevron: View = findViewById(R.id.settings_chevron)
+    private fun fold(saved: Boolean, headerId: Int, bodyId: Int, chevronId: Int) {
+        val header: View = findViewById(headerId)
+        val body: View = findViewById(bodyId)
+        val chevron: View = findViewById(chevronId)
         fun open(o: Boolean) {
             body.shown = o
             header.stateDescription = getString(if (o) R.string.expanded else R.string.collapsed)
         }
-        open(saved?.getBoolean(SETTINGS_OPEN) == true)
+        open(saved)
         chevron.rotation = if (body.shown) 180f else 0f
         val card = body.parent as ViewGroup
         card.layoutTransition.apply {
@@ -179,9 +205,9 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Scrolls all of [card] into view, with the margin below it, once it has grown: it's the last on the screen, so
-     * it opens below the fold. Not before: while the card and the screen grow, animated, a scroll stops at their
-     * height so far. [current]: the open is still the latest.
+     * Scrolls all of [card] into view, with the margin below it, once it has grown: App settings is the last on the
+     * screen, so it opens below the fold, and the others may on a small screen. Not before: while the card and the
+     * screen grow, animated, a scroll stops at their height so far. [current]: the open is still the latest.
      */
     private fun into(card: ViewGroup, current: (LayoutTransition.TransitionListener) -> Boolean) =
         object : LayoutTransition.TransitionListener {
@@ -199,6 +225,42 @@ class MainActivity : Activity() {
             }
         }
 
+    /** Relay, Off or On, from now on: its service starts or ends with it. */
+    private fun detour() {
+        val row: Choices = findViewById(R.id.detour)
+        row.choose(if (Detour.wanted(this)) 1 else 0)
+        for (i in 0 until row.childCount) row.getChildAt(i).setOnClickListener {
+            if (i == row.chosen) return@setOnClickListener
+            row.choose(i, slide = true)
+            Detour.want(this, i == 1)
+            val service = Intent(this, DetourService::class.java)
+            if (i == 1) {
+                // Its notification, which Android shows only where Audiolyse may notify: asked as Relay is turned on.
+                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
+                }
+                startForegroundService(service)
+            } else stopService(service)
+            detourSetting()
+        }
+    }
+
+    /**
+     * Relay audio in App settings, once the relay has run on this device or while it is on; while on, how it stands
+     * under it: in orange where it can't work.
+     */
+    private fun detourSetting() {
+        val on = Detour.wanted(this)
+        detourSetting.shown = on || Detour.seen(this)
+        detourSummary.shown = on
+        if (!on) return
+        // With the service yet to start: looking for the relay, as it will.
+        val s = if (Detour.state == Detour.State.OFF) Detour.State.CONNECTING else Detour.state
+        detourSummary.put(left.takeIf { s == Detour.State.READY && Detour.app == null } ?: Detour.says(this, s))
+        val fine = s == Detour.State.CONNECTING || s == Detour.State.READY
+        detourSummary.setTextColor(getColor(if (fine) R.color.text2 else R.color.warning))
+    }
+
     /** System, Light, Dark: Android recreates the screen in the new mode. */
     private fun appearance() {
         val row: Choices = findViewById(R.id.appearance)
@@ -209,7 +271,11 @@ class MainActivity : Activity() {
             // The pill slides first: a new mode has Android rebuild the screen, which would cut the slide short.
             row.choose(i, slide = true) { Appearance.set(this, i) }
         }
-        // The labels at one size: the largest, from 14 sp down to 11, at which the longest fits its third of the row.
+        fit(choices)
+    }
+
+    /** A row's labels at one size: the largest, from 14 sp down to 11, at which the longest fits its share of the row. */
+    private fun fit(choices: Array<TextView>) {
         choices[0].addOnLayoutChangeListener { v, l, _, r, _, ol, _, or, _ ->
             if (r - l == or - ol) return@addOnLayoutChangeListener // Only on a new width.
             val t = v as TextView
@@ -226,9 +292,19 @@ class MainActivity : Activity() {
     }
 
 
+    // Allowed to notify: Relay's notification shows now, as its service posts it anew.
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED && Detour.wanted(this)) {
+            startForegroundService(Intent(this, DetourService::class.java))
+        }
+    }
+
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putBoolean(SETTINGS_OPEN, findViewById<View>(R.id.settings_body).shown)
+        out.putBoolean(DEVICE_OPEN, findViewById<View>(R.id.device_rows).shown)
+        out.putBoolean(PATH_OPEN, pathRows.shown)
     }
 
     override fun onStart() {
@@ -237,6 +313,10 @@ class MainActivity : Activity() {
         audio.registerAudioPlaybackCallback(playback, main)
         audio.registerAudioDeviceCallback(devices, main)
         capsStale = true
+        Detour.listeners += detourTold
+        // Relay on, and its service not running, as after an update: started from here, as Android allows.
+        if (Detour.wanted(this) && Detour.state == Detour.State.OFF) startForegroundService(Intent(this, DetourService::class.java))
+        detourSetting()
         read()
     }
 
@@ -249,6 +329,7 @@ class MainActivity : Activity() {
         started = false
         audio.unregisterAudioPlaybackCallback(playback)
         audio.unregisterAudioDeviceCallback(devices)
+        Detour.listeners -= detourTold
         main.removeCallbacks(tick)
         tapped = 0L // Back on screen, the first read shows what is.
         forgetLink() // A late answer from this start must not fill the next start's cache.
@@ -282,13 +363,16 @@ class MainActivity : Activity() {
             }
             pool.execute {
                 val f = flinger()
-                val music = f?.playing() // Once a read: what shows and how soon the next read comes go by the same.
+                val music = f?.playing(pid) // Once a read: what shows and how soon the next read comes go by the same.
+                // A music app's sound relayed: Android's capture has the app's track, this app's own the device.
+                val mine = music?.takeIf { m -> m.first.devices.any { "REMOTE_SUBMIX" in it } }?.let { f?.detour(pid) }
+                val out = mine?.first ?: music?.first
                 // The headphones' codec only while music plays to them: the audio service's dump is the longest.
-                val h = if (music?.first?.devices?.any { "BLUETOOTH_A2DP" in it } == true) headphones() else null
+                val h = if (out?.devices?.any { "BLUETOOTH_A2DP" in it } == true) headphones() else null
                 // The codec as the phone's own Bluetooth stack runs it, where it tells: once, for other headphones,
                 // another codec or another rate than the last read was for.
                 val codec = h?.let { codecName(it.codec) }
-                val key = if (h != null && codec != null && music != null) "${h.address}|${h.name}|$codec|${music.first.hz}" else null
+                val key = if (h != null && codec != null && out != null) "${h.address}|${h.name}|$codec|${out.hz}" else null
                 val readLink = key != null && key != keyWas
                 val l = if (readLink && codec != null) link(codec) else null
                 // Each with a deadline: one that never answers would leave the read unfinished, and the screen unrefreshed.
@@ -318,7 +402,7 @@ class MainActivity : Activity() {
                     // With DUMP, the music app's own state; without, only whether anything plays.
                     val p = s?.playing ?: audio.isMusicActive.takeIf { it }
                     if (heeds(at, p)) playButton(p)
-                    show(f, music, s, h, u, link.takeIf { key != null && key == linkKey })
+                    show(f, music, mine, s, h, u, link.takeIf { key != null && key == linkKey })
                     // Soon again too while an output is still awake after its music paused: it sleeps within seconds.
                     main.postDelayed(tick, if (music != null || s?.playing == true || f?.settling == true) POLL_MS else IDLE_MS)
                 }
@@ -336,25 +420,37 @@ class MainActivity : Activity() {
     private fun heeds(at: Long, p: Boolean?) = at >= tapped + FRESH_MS || at > tapped && p == playing
 
     private fun playButton(p: Boolean?) {
+        val was = playing
         playing = p
         play.shown = p != null
-        if (p == null) return
+        if (p == null || p == was) return // Its icon already: set again, it would be loaded and drawn again
         play.setImageResource(if (p) R.drawable.ic_pause else R.drawable.ic_play)
         play.contentDescription = getString(if (p) R.string.pause else R.string.play)
     }
 
+    private var stated: Triple<Int, Int, String>? = null // The verdict shown: its icon, color and text
+
     private fun state(icon: Int, color: Int, text: CharSequence) {
+        state.shown = true
+        val now = Triple(icon, color, text.toString())
+        if (now == stated) return // Set again, it would be laid out and drawn again, at each read
+        stated = now
         val c = getColor(color)
         state.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0)
         state.compoundDrawableTintList = ColorStateList.valueOf(c)
         state.setTextColor(c)
         state.text = text
-        state.shown = true
+    }
+
+    /** A text, set only where it changed: set again, even the same, a view is laid out and drawn again. */
+    private fun TextView.put(s: CharSequence) {
+        if (!TextUtils.equals(text, s)) text = s
     }
 
     /** The app's line: [what] in blue, as Playing, then the rest in gray. */
     private fun meta(what: String, rest: String?) {
-        meta.text = SpannableString(listOfNotNull(what, rest).joinToString(" · ")).apply {
+        val line = listOfNotNull(what, rest).joinToString(" · ")
+        if (!TextUtils.equals(meta.text, line)) meta.text = SpannableString(line).apply {
             setSpan(ForegroundColorSpan(getColor(R.color.accent_text)), 0, what.length, 0)
         }
         meta.setTextColor(getColor(R.color.text2))
@@ -367,7 +463,9 @@ class MainActivity : Activity() {
 
     private fun app(uid: Int) = apps.getOrPut(uid) { packageManager.getPackagesForUid(uid)?.firstOrNull() }
 
-    private fun show(f: Flinger?, p: Pair<Output, Track>?, s: Session?, h: Headphones?, u: List<Dac>?, l: Link?) {
+    private fun show(
+        f: Flinger?, p: Pair<Output, Track>?, mine: Pair<Output, Track>?, s: Session?, h: Headphones?, u: List<Dac>?, l: Link?,
+    ) {
         showDevice(f)
         if (!dumpable()) {
             name.setText(R.string.needs_dump)
@@ -378,7 +476,7 @@ class MainActivity : Activity() {
             panel.shown = false
             state.shown = false
             pathSummary.setText(R.string.path_idle)
-            rows(pathRows, emptyList())
+            path(emptyList())
             return
         }
         name.setTextColor(getColor(R.color.text))
@@ -392,18 +490,31 @@ class MainActivity : Activity() {
             ?.takeIf { p == null || p.first.devices.isNotEmpty() && p.first.devices.all { it == "AUDIO_DEVICE_OUT_SPEAKER" } }
             ?.takeIf { !(s?.app == app && s?.playing == false) }
         if (p != null && app != null && own == null) last = app to p.second
+        // A music app that plays while the relay waits, but on its own: it plays direct already, or this device has no
+        // direct output for its rate, as the relay asks for one. Only while the relay waits: Relay's line in App
+        // settings says so then.
+        left = if (Detour.state != Detour.State.READY || Detour.app != null || mine != null || own != null) null
+        else p?.let { (o, t) ->
+            val who = app?.let { label(it) } ?: getString(R.string.the_music_app)
+            when {
+                !o.mixed -> getString(R.string.detour_left_direct, who)
+                !directHere(t.hz, 16) && !directHere(t.hz, 24) -> getString(R.string.detour_left_mixer, who)
+                else -> null
+            }
+        }
+        detourSetting()
         when {
             p != null -> {
-                name.text = app?.let { label(it) } ?: p.second.uid?.let { getString(R.string.app_uid, it) }
-                    ?: getString(R.string.app_unknown)
+                name.put(app?.let { label(it) } ?: p.second.uid?.let { getString(R.string.app_uid, it) }
+                    ?: getString(R.string.app_unknown))
                 meta(getString(R.string.playing), getString(R.string.usage_media).takeIf { p.second.usage == 1 })
             }
             app != null -> {
-                name.text = label(app)
+                name.put(label(app))
                 meta(getString(if (s?.playing == true) R.string.playing else R.string.paused), null)
             }
             else -> {
-                name.setText(R.string.nothing_plays)
+                name.put(getString(R.string.nothing_plays))
                 meta.shown = false
             }
         }
@@ -413,45 +524,48 @@ class MainActivity : Activity() {
         val elsewhere = p == null && s?.playing == true
         val src = p?.second ?: last?.takeIf { it.first == app && !elsewhere }?.second
         if (src != null) {
-            rate.text = khz(src.hz)
-            format.text = formatShort(src.format)
+            rate.put(khz(src.hz))
+            format.put(formatShort(src.format))
             format.shown = true
             // As a codec's line: the kind of samples, the channels, then the bit rate where it's known.
             val k = kbps(src)
-            spec.text = if (k > 0) getString(R.string.spec_rate, formatLong(src.format), channels(src.channels), getString(R.string.kbps, k))
-            else getString(R.string.spec, formatLong(src.format), channels(src.channels))
+            spec.put(if (k > 0) getString(R.string.spec_rate, formatLong(src.format), channels(src.channels), getString(R.string.kbps, k))
+            else getString(R.string.spec, formatLong(src.format), channels(src.channels)))
         } else {
-            rate.setText(R.string.no_rate)
+            rate.put(getString(R.string.no_rate))
             format.shown = false
-            spec.setText(if (elsewhere) R.string.not_through_android else R.string.shows_when_playing)
+            spec.put(getString(if (elsewhere) R.string.not_through_android else R.string.shows_when_playing))
         }
         if (p == null) {
             state.shown = false
-            pathSummary.setText(if (elsewhere) R.string.not_through_android else R.string.path_idle)
+            pathSummary.put(getString(if (elsewhere) R.string.not_through_android else R.string.path_idle))
             // While the app waits, the output that holds its track: awake a moment after the pause, then asleep.
             val waits = if (elsewhere) null else uid?.let { f?.waiting(it) }?.takeIf { it.standby != null }
-            rows(pathRows, listOfNotNull(waits?.let {
+            path(listOfNotNull(waits?.let {
                 Row(R.string.output, getString(R.string.kind_rate, outputName(it), khz(it.hz), formatShort(it.format)),
                     getString(if (it.standby == true) R.string.chip_asleep else R.string.chip_awake))
             }))
             return
         }
-        showPath(f ?: return, p.first, p.second, name.text.toString(), h, l) // What plays came from f: it is there.
+        val fl = f ?: return // What plays came from f: it is there.
+        if (mine != null) showDetoured(fl, p.first, p.second, mine, name.text.toString(), h, l)
+        else showPath(fl, p.first, p.second, name.text.toString(), h, l)
     }
 
     /** An app that sends the music to [dac] itself: Android doesn't see its format, so none is shown, and no mixer. */
     private fun showOwn(dac: Dac, app: String) {
-        rate.setText(R.string.no_rate)
+        rate.put(getString(R.string.no_rate))
         format.shown = false
-        spec.text = getString(R.string.own_spec, dac.name)
+        spec.put(getString(R.string.own_spec, dac.name))
         state(R.drawable.ic_check, R.color.text2, getString(R.string.own_state, dac.name))
-        pathSummary.text = getString(R.string.own_path, app, dac.name)
-        rows(pathRows, listOf(Row(R.string.output, getString(R.string.own_output)), Row(R.string.device, dac.name)))
+        pathSummary.put(getString(R.string.own_path, app, dac.name))
+        path(listOf(Row(R.string.output, getString(R.string.own_output)), Row(R.string.device, dac.name)))
     }
 
     /** The verdict under the source, and the Audio path's rows. */
     private fun showPath(f: Flinger, o: Output, t: Track, app: String, h: Headphones?, l: Link?) {
-        val to = o.devices.firstOrNull()?.let { deviceName(it) } ?: "?"
+        // The relay's capture, the moment before Audiolyse's own output plays: the app's sound on its way to Audiolyse.
+        val to = o.devices.firstOrNull()?.let { if ("REMOTE_SUBMIX" in it && Detour.app != null) "Audiolyse" else deviceName(it) } ?: "?"
         val effects = f.effects(o, t)
         val on = effects.filter { it.on }.joinToString(", ") { it.name }
         val cut = cutTo16(t, o)
@@ -473,14 +587,9 @@ class MainActivity : Activity() {
                 state(R.drawable.ic_check, R.color.success, text)
             }
         }
-        pathSummary.text = getString(R.string.path_summary, app, outputName(o).lowercase(), khz(o.hz), to.removePrefix("the "))
+        pathSummary.put(getString(R.string.path_summary, app, outputName(o).lowercase(), khz(o.hz), to.removePrefix("the ")))
         val rows = ArrayList<Row>()
-        val kind = getString(R.string.kind_rate, outputName(o), khz(o.hz), formatShort(o.format))
-        rows += if (o.mixed) Row(R.string.output, kind, getString(R.string.chip_mixed))
-        else Row(R.string.output, kind, getString(R.string.chip_direct), R.color.success)
-        val mixer = getString(R.string.rate_depth, khz(o.hz), formatShort(o.format))
-        if (o.mixed) rows += if (t.hz == o.hz) Row(R.string.mixer, mixer, getString(R.string.chip_same_rate), R.color.success)
-        else Row(R.string.mixer, mixer, getString(R.string.chip_resamples), R.color.warning)
+        outputRows(o, t, rows)
         if (cut) {
             val depths = getString(R.string.depth_change, formatShort(t.format), formatShort(o.format))
             rows += Row(R.string.bit_depth, depths, getString(R.string.chip_reduced), R.color.warning)
@@ -493,7 +602,58 @@ class MainActivity : Activity() {
             rows += bluetoothRow(h)
             if (l != null) rows += codecRow(l, o)
         }
-        rows(pathRows, rows)
+        path(rows)
+    }
+
+    /**
+     * The verdict and the Audio path of a music app's sound relayed: Android's capture takes [t] at [o]'s rate
+     * and depth, and this app's own track, [mine], plays it to the device. The capture's 16 bits are a limit of
+     * Android's, not a fault: gray, as a limit of the phone is in This device.
+     */
+    private fun showDetoured(f: Flinger, o: Output, t: Track, mine: Pair<Output, Track>, app: String, h: Headphones?, l: Link?) {
+        val (out, own) = mine
+        val to = out.devices.firstOrNull()?.let { deviceName(it) } ?: "?"
+        // The app's own on the capture's side, as its session's, and those on the way out.
+        val effects = (f.effects(o, t) + f.effects(out, own)).groupBy { it.name }.map { (n, e) -> Effect(n, e.any { it.on }) }
+        val on = effects.filter { it.on }.joinToString(", ") { it.name }
+        when {
+            t.hz != o.hz -> state(R.drawable.ic_warning, R.color.warning, getString(R.string.resampled, khz(t.hz), khz(o.hz)))
+            out.mixed && own.hz != out.hz ->
+                state(R.drawable.ic_warning, R.color.warning, getString(R.string.resampled, khz(own.hz), khz(out.hz)))
+            on.isNotEmpty() ->
+                state(R.drawable.ic_warning, R.color.warning, getString(R.string.changed, getString(R.string.effect_on, on), khz(out.hz), to))
+            out.mixed -> state(R.drawable.ic_check, R.color.success, getString(R.string.detour_not_resampled, khz(own.hz), to))
+            else -> state(R.drawable.ic_check, R.color.success, getString(R.string.detour_direct, khz(out.hz), to))
+        }
+        pathSummary.put(getString(R.string.detour_path, app, outputName(out).lowercase(), khz(out.hz), to.removePrefix("the ")))
+        val rows = ArrayList<Row>()
+        val capture = getString(R.string.rate_depth, khz(o.hz), formatShort(o.format))
+        rows += if (t.hz == o.hz) Row(R.string.capture, capture, getString(R.string.chip_same_rate), R.color.success)
+        else Row(R.string.capture, capture, getString(R.string.chip_resamples), R.color.warning)
+        if (cutTo16(t, o)) {
+            val depths = getString(R.string.depth_change, formatShort(t.format), formatShort(o.format))
+            rows += Row(R.string.bit_depth, depths, getString(R.string.chip_reduced))
+        }
+        outputRows(out, own, rows)
+        rows += Row(R.string.device, to.removePrefix("the ").replaceFirstChar { it.uppercase() })
+        rows += effectsRow(effects)
+        underrunsRow(own)?.let { rows += it }
+        gainRow(own)?.let { rows += it }
+        if (out.devices.any { "BLUETOOTH_A2DP" in it }) {
+            rows += bluetoothRow(h)
+            if (l != null) rows += codecRow(l, out)
+        }
+        path(rows)
+    }
+
+    /** The Output row for [o], and on a mixer the Mixer row: its rate against [t]'s, the same or resampled. */
+    private fun outputRows(o: Output, t: Track, rows: MutableList<Row>) {
+        val kind = getString(R.string.kind_rate, outputName(o), khz(o.hz), formatShort(o.format))
+        rows += if (o.mixed) Row(R.string.output, kind, getString(R.string.chip_mixed))
+        else Row(R.string.output, kind, getString(R.string.chip_direct), R.color.success)
+        val mixer = getString(R.string.rate_depth, khz(o.hz), formatShort(o.format))
+        if (o.mixed) rows += if (t.hz == o.hz) Row(R.string.mixer, mixer, getString(R.string.chip_same_rate), R.color.success)
+        else Row(R.string.mixer, mixer, getString(R.string.chip_resamples), R.color.warning)
     }
 
     /**
@@ -601,6 +761,16 @@ class MainActivity : Activity() {
         val rates = runCatching { audio.getSupportedMixerAttributes(dac) }.getOrNull().orEmpty()
             .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }.map { it.format.sampleRate }
         return rates.isNotEmpty() && 44100 !in rates
+    }
+
+    /** Audio path's rows; its chevron and fold only while it has some: nothing playing has none. */
+    private fun path(rows: List<Row>) {
+        rows(pathRows, rows)
+        val any = rows.isNotEmpty()
+        pathChevron.shown = any
+        pathHeader.isClickable = any
+        pathHeader.stateDescription = if (!any) null
+        else getString(if (pathRows.shown) R.string.expanded else R.string.collapsed)
     }
 
     /**

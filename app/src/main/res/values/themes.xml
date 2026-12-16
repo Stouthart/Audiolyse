@@ -34,7 +34,7 @@
         <item name="android:textSize">20sp</item>
     </style>
 
-    <!-- A setting's name, in a row and in App settings. -->
+    <!-- A setting's name, in a row, in Relay and in App settings; and the name over the top card's panel. -->
     <style name="Label">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
@@ -54,6 +54,6 @@
         <item name="android:maxLines">1</item>
         <item name="android:paddingHorizontal">6dp</item>
         <item name="android:textColor">@color/text</item>
-        <item name="android:textSize">14sp</item> <!-- At most: MainActivity shrinks the three when one doesn't fit. -->
+        <item name="android:textSize">14sp</item> <!-- At most: MainActivity shrinks a row's labels when one doesn't fit. -->
     </style>
 </resources>

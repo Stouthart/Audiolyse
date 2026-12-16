@@ -2,6 +2,7 @@ package nl.stouthart.audiolyse
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,6 +57,14 @@ class ParseTest {
                     236    yes 10989/ 10292    1425     377 A  0x000 00000006 00000003 176400  3   1  0 $gain     0     0      0           0      false 0095F820   7108    3556 A $underruns        0      false        false    355.17 t
           0 Effect Chains
     """
+
+    @Test
+    fun aFlingerDumpCutShortByDumpsysIsNoReading() {
+        assertNotNull(parseFlinger(reader(flinger)))
+        // dumpsys's own line, on a line of its own, as the Legion printed it with a timeout of 1 ms.
+        val cut = flinger.trimIndent() + "\n\n*** SERVICE 'media.audio_flinger' DUMP TIMEOUT (1ms) EXPIRED ***\n"
+        assertNull(parseFlinger(cut.reader().buffered()))
+    }
 
     @Test
     fun underrunsAreReadByTheHeading() {
@@ -280,7 +289,7 @@ class ParseTest {
         assertFalse(cutTo16(track(0x1B000000), output(0x1))) // A compressed stream has no depth of its own.
     }
 
-    // Android prints the usage in hex: the S25 printed Spotify's track with usage e (14, a game).
+    // Android prints the usage in hex: the S25 printed a music app's track with usage e (14, a game).
     @Test
     fun usageInHex() {
         val f = parseFlinger(reader(flinger.replace("44100  3   1  2", "44100  3   e  2")))!!
@@ -413,14 +422,14 @@ class ParseTest {
             reader(
                 """
                 MEDIA SESSION SERVICE (dumpsys media_session)
-                  Media button session is com.spotify.music/spotify-media-session/3 (userId=0)
-                    spotify-media-session com.spotify.music/spotify-media-session/3 (userId=0)
-                      package=com.spotify.music
+                  Media button session is com.example.music/media-session/3 (userId=0)
+                    media-session com.example.music/media-session/3 (userId=0)
+                      package=com.example.music
                       state=PlaybackState {state=PAUSED(2), position=1000}
                 """,
             ),
         )!!
-        assertEquals("com.spotify.music", s.app)
+        assertEquals("com.example.music", s.app)
         assertEquals(false, s.playing)
         assertNull(parseSession(reader("MEDIA SESSION SERVICE\n  Media button session is null"))!!.app)
     }

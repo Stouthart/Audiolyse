@@ -3,10 +3,20 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Granted over adb (pm grant); lets the app read Android's audio state: the tracks, outputs, effects and the
-         Bluetooth codec. Nothing else is asked for. -->
+         Bluetooth codec. -->
     <uses-permission
         android:name="android.permission.DUMP"
         tools:ignore="ProtectedPermissions" />
+
+    <!-- Relay: the connection to the relay, on this device alone (127.0.0.1), which Android allows only an app that
+         may use the network; nothing leaves the device. Its service in the foreground while it is on, with a
+         notification where Audiolyse may notify (asked as Relay is turned on), and the device kept awake only while a
+         music app's sound plays through it. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- The playing app's name: Android shows an app only the apps it can see, and music apps have a launcher icon. -->
     <queries>
@@ -35,5 +45,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Relay's. Exported for the relay alone, which starts it as it starts, as the adb shell: of the apps, only
+             Android's own hold the permission it asks for. -->
+        <service
+            android:name=".DetourService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback"
+            android:permission="android.permission.MODIFY_AUDIO_ROUTING" />
     </application>
 </manifest>

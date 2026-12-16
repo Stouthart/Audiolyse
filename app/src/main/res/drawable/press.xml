@@ -1,4 +1,4 @@
-<!-- Touch feedback for a choice, as a capsule, as the 48dp segments are: the theme's highlight inside it, as a
+<!-- Touch feedback for a choice, as a capsule, as the segments are: the theme's highlight inside it, as a
      button's own fills its shape. -->
 <ripple xmlns:android="http://schemas.android.com/apk/res/android"
     android:color="?android:attr/colorControlHighlight">

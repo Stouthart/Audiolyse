@@ -13,7 +13,7 @@ const val TAG = "Audiolyse"
 fun Context.dumpable() = checkSelfPermission(Manifest.permission.DUMP) == PackageManager.PERMISSION_GRANTED
 
 /** Runs dumpsys for one service and hands its output to [read], which may stop early; null on any failure. */
-private fun <T> dumpsys(service: String, read: (BufferedReader) -> T?): T? {
+internal fun <T> dumpsys(service: String, read: (BufferedReader) -> T?): T? {
     val p = try {
         // stderr joins stdout, which is read: a full, unread stderr pipe could otherwise stall the dump.
         // -T: a service that hangs gives up after 2 s, not dumpsys's default 10.
@@ -43,14 +43,16 @@ fun khz(hz: Int) = if (hz % 1000 == 0) "${hz / 1000} kHz" else "${hz / 1000.0} k
  * opened ([underruns]), and the final volume Android gives it in dB ([gainDb]: 0 for none, minus infinity for
  * silence); each null where the dump has no such column. A [clip] is loaded whole beforehand (Android's static track),
  * as a click or the moment of silence a player keeps beside its music: never the music itself. [session] ties it to
- * the effects that act on this stream, rather than another app's stream on the same output.
+ * the effects that act on this stream, rather than another app's stream on the same output. [pid]: the process that
+ * plays it, by which Relay's own track is told apart, on every Android.
  */
 class Track(
     val uid: Int?, val active: Boolean, val format: Int, val channels: Int, val hz: Int, val usage: Int,
     val underruns: Long? = null, val gainDb: Double? = null, val clip: Boolean = false, val session: Int? = null,
+    val pid: Int? = null,
 )
 
-private val Track.music get() = !clip && (usage == 1 || usage == 14 || usage == 0)
+internal val Track.music get() = !clip && (usage == 1 || usage == 14 || usage == 0)
 
 /**
  * An output thread: what Android calls it ([type]: MIXER, DIRECT, OFFLOAD, SPATIALIZER, BIT_PERFECT…), its rate and
@@ -76,13 +78,14 @@ class Flinger(val outputs: List<Output>, val orphans: List<Effect>) {
     /**
      * The music that plays now, with its output, as Android sorts sound: media (1) first, then a game (14), then an
      * app that names no usage (0). Not a notification, a ringtone, a call, the keyboard's click or navigation, which
-     * would take over the screen for the moment they sound.
+     * would take over the screen for the moment they sound. Nor this app's own, of process [own]: Relay plays what
+     * a music app does, and that app's track is the one that counts.
      */
-    fun playing(): Pair<Output, Track>? {
+    fun playing(own: Int = -1): Pair<Output, Track>? {
         var game: Pair<Output, Track>? = null
         var unnamed: Pair<Output, Track>? = null
         for (o in outputs) for (t in o.tracks) {
-            if (!t.active || !t.music) continue
+            if (!t.active || !t.music || t.pid == own) continue
             when (t.usage) {
                 1 -> return o to t
                 14 -> if (game == null) game = o to t
@@ -90,6 +93,12 @@ class Flinger(val outputs: List<Output>, val orphans: List<Effect>) {
             }
         }
         return game ?: unnamed
+    }
+
+    /** Relay's own track, of process [own], where it plays now: a music app's sound on its way to the device. */
+    fun detour(own: Int): Pair<Output, Track>? {
+        for (o in outputs) for (t in o.tracks) if (t.active && t.pid == own) return o to t
+        return null
     }
 
     /**
@@ -113,7 +122,7 @@ fun Context.flinger() = if (dumpable()) dumpsys("media.audio_flinger") { parseFl
 // "  Id Active Client(pid/uid) Session Port Id S Flags Format Chn mask SRate ST Usg CT": a track's row, after the
 // type column, which is empty for a normal track, one mark for another kind and two for a fast track of one sound
 // ("F3 S"). The pid and uid may stand apart: "5190/  10255"; Android 14 prints only the pid. S is the track's state.
-private val TRACK = Regex("""^\s+(?:[A-Z?][A-Z0-9?]*\s+){0,2}(\d+)\s+(yes|no)\s+\d+(?:/\s*(\d+))?\s+(\d+)\s+\d+\s+(\S+)\s+0x[0-9a-fA-F]+\s+([0-9a-fA-F]{8})\s+([0-9a-fA-F]{8})\s+(\d+)\s+\d+\s+([0-9a-fA-F]+)""")
+private val TRACK = Regex("""^\s+(?:[A-Z?][A-Z0-9?]*\s+){0,2}(\d+)\s+(yes|no)\s+(\d+)(?:/\s*(\d+))?\s+(\d+)\s+\d+\s+(\S+)\s+0x[0-9a-fA-F]+\s+([0-9a-fA-F]{8})\s+([0-9a-fA-F]{8})\s+(\d+)\s+\d+\s+([0-9a-fA-F]+)""")
 
 /** Where the "G" (gain) and "Underruns" columns stand among those after "Usg"; null for one the table lacks. */
 private class Columns(val gain: Int?, val underruns: Int?)
@@ -186,8 +195,11 @@ fun parseFlinger(r: BufferedReader, date: LocalDate = LocalDate.now()): Flinger?
     }
     while (true) {
         val l = r.readLine() ?: break
-        if ("DUMP TIMEOUT" in l) return null
-        val count = if (type != null && l.startsWith("  ")) TRACKS.find(l)?.groupValues?.get(1)?.toIntOrNull() else null
+        // dumpsys's own line, "*** SERVICE '…' DUMP TIMEOUT (2000ms) EXPIRED ***": not every line searched for it.
+        if (l.startsWith("*** ") && "DUMP TIMEOUT" in l) return null
+        // The pattern only where a count can stand: about 25 to 150 of the 1,000 and more lines it was tried on.
+        val count = if (type != null && l.length > 2 && l[2] in '0'..'9' && l.startsWith("  "))
+            TRACKS.find(l)?.groupValues?.get(1)?.toIntOrNull() else null
         when {
             l.startsWith("Output thread ") -> {
                 close()
@@ -223,7 +235,7 @@ fun parseFlinger(r: BufferedReader, date: LocalDate = LocalDate.now()): Flinger?
                     // thread's log of earlier tracks, isn't taken for its rows.
                     trackRows--
                     TRACK.find(l)?.let { m ->
-                        val (_, active, uid, session, state, fmt, mask, rate, usage) = m.destructured
+                        val (_, active, pid, uid, session, state, fmt, mask, rate, usage) = m.destructured
                         val owner = uid.toIntOrNull()
                         if (uid.isNotEmpty() && owner == null) return@let
                         val hz = rate.toIntOrNull() ?: return@let
@@ -236,39 +248,42 @@ fun parseFlinger(r: BufferedReader, date: LocalDate = LocalDate.now()): Flinger?
                         val gain = columns.gain?.let { rest.getOrNull(it)?.let(::dB) }
                         // The table's Type, before the id: "S" for a static track, after "F1" and the like on a fast one.
                         val clip = "S" in l.substring(0, m.groups[1]!!.range.first).trim().split(SPACES)
-                        tracks += Track(owner, plays, fmt.toLong(16).toInt(), mask.toLong(16).toInt(), hz, kind, frames, gain, clip, session.toIntOrNull())
+                        tracks += Track(owner, plays, fmt.toLong(16).toInt(), mask.toLong(16).toInt(), hz, kind, frames, gain, clip, session.toIntOrNull(), pid.toIntOrNull())
                     }
                 }
             }
             trackRows > 0 -> trackRows = 0
         }
-        // An effect block, in a thread's chains or among the orphans: its state line, then its name.
-        val t = l.trim()
+        // An effect block, in a thread's chains or among the orphans: its state line, then its name. Each line tested
+        // where its text starts; only those taken are trimmed, not a copy of every line.
+        var i = 0
+        while (i < l.length && l[i].isWhitespace()) i++
         when {
-            t.startsWith("Orphan Effect Chains") -> section = 3
-            t.startsWith("Effect ID ") -> {
+            l.startsWith("Orphan Effect Chains", i) -> section = 3
+            l.startsWith("Effect ID ", i) -> {
+                val t = l.trim()
                 effectId = EFFECT_ID.find(t)?.groupValues?.get(1)?.toInt() ?: effectId
                 halId = HAL_DUMP.find(t)?.groupValues?.get(1)?.toInt() ?: -1
             }
-            halId >= 0 && "DTS_ENABLE_STATE=" in t -> CHIP_SWITCH.find(t)?.let { m ->
+            halId >= 0 && "DTS_ENABLE_STATE=" in l -> CHIP_SWITCH.find(l.trim())?.let { m ->
                 val (at, state) = m.destructured
                 // The log omits the year: a month and day ahead of today belong to the year before.
                 val year = if (at.substring(0, 5) > today) date.year - 1 else date.year
                 val stamp = "$year-$at"
                 if (stamp >= (switches[halId]?.first ?: "")) switches[halId] = stamp to (state == "on")
             }
-            t.startsWith("Session State Registered Internal Enabled") -> stateNext = true
+            l.startsWith("Session State Registered Internal Enabled", i) -> stateNext = true
             stateNext -> {
                 stateNext = false
-                val fields = t.split(SPACES)
+                val fields = l.trim().split(SPACES)
                 effectSession = fields.firstOrNull()?.toIntOrNull()
                 effectOn = fields.getOrNull(4)?.let { it == "y" && fields.getOrNull(5) != "y" }
                 silent = false
             }
-            effectOn != null && t.startsWith("- flags: ") ->
-                silent = (t.removePrefix("- flags: ").substringBefore(' ').toLongOrNull(16) ?: 0L) and NO_PROCESS != 0L
-            t.startsWith("- name: ") && effectOn != null -> {
-                val name = t.removePrefix("- name: ")
+            effectOn != null && l.startsWith("- flags: ", i) ->
+                silent = (l.trim().removePrefix("- flags: ").substringBefore(' ').toLongOrNull(16) ?: 0L) and NO_PROCESS != 0L
+            l.startsWith("- name: ", i) && effectOn != null -> {
+                val name = l.trim().removePrefix("- name: ")
                 val into = when (section) {
                     1 -> effects
                     3 -> orphans
@@ -302,7 +317,7 @@ fun formatShort(f: Int) = when (f) {
 fun cutTo16(t: Track, o: Output) = o.format == 0x1 && t.format in 0x3..0x6
 
 /**
- * The bit rate of PCM as the app hands it to Android: rate × bits × channels, in kbps, as 2822 for 44.1 kHz float
+ * The bit rate of PCM as the app hands it to Android: rate × bits × channels, in kb/s, as 2822 for 44.1 kHz float
  * stereo; the 24 bits of 8_24 travel in 32. 0 for a compressed stream, whose rate isn't in the dump.
  */
 fun kbps(t: Track): Int {
@@ -335,10 +350,10 @@ private fun codec(f: Int) = when (f.toLong() and 0xFF000000L) {
     else -> null
 }
 
-/** Mono, Stereo or "6 channels", from a channel mask. */
 /** A channel mask's channels: its top two bits say whether they're positions or indexes, as 0x80000003 for two. */
 private const val CHANNEL_BITS = 0x3fffffff
 
+/** Mono, Stereo or "6 channels", from a channel mask. */
 fun channels(mask: Int) = when (val n = Integer.bitCount(mask and CHANNEL_BITS)) {
     1 -> "Mono"
     2 -> "Stereo"
